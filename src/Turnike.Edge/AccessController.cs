@@ -95,6 +95,12 @@ public sealed class AccessController
         _store = store;
         _time = time;
         _log = log;
+        var duplicate = _options.Lanes.GroupBy(l => l.LaneId, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1 || string.IsNullOrEmpty(g.Key));
+        if (duplicate is not null)
+        {
+            throw new InvalidOperationException($"Hat yapılandırması hatalı: '{duplicate.Key}' boş veya tekrarlı.");
+        }
+
         _laneOptions = _options.Lanes.ToDictionary(l => l.LaneId, StringComparer.Ordinal);
         _lanes = _options.Lanes.ToDictionary(l => l.LaneId, l => l.ToLane(), StringComparer.Ordinal);
         Metrics = new LatencyRecorder();

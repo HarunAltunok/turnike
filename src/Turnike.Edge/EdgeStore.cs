@@ -57,6 +57,9 @@ public sealed record LoadedState(
 public sealed class StorageFaultInjector
 {
     public volatile bool FailWrites;
+
+    /// <summary>Kalıcı işlem onaylanmadan hemen önce çağrılır (yavaş disk taklidi).</summary>
+    public Action? BeforeCommit { get; set; }
 }
 
 /// <summary>
@@ -324,6 +327,7 @@ public sealed class EdgeStore : IDisposable
         using var tx = _write.BeginTransaction();
         var batch = new WriteBatch(this, tx);
         build(batch);
+        _faults.BeforeCommit?.Invoke();
         tx.Commit();
         return [.. batch.Seqs];
     }

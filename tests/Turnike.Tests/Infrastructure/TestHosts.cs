@@ -1,0 +1,342 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
+using Turnike.Cloud;
+using Turnike.Core;
+using Turnike.Edge;
+
+namespace Turnike.Tests.Infrastructure;
+
+/// <summary>WAN bağlantısını taklit eder: açık, kapalı veya "istek gider ama yanıt kaybolur".</summary>
+public sealed class NetworkSwitch
+{
+    public enum Mode
+    {
+        Up,
+        Down,
+        DropResponse,
+    }
+
+    public volatile Mode State = Mode.Up;
+
+    public int Requests;
+}
+
+/// <summary>Her test sınıfı için ayrı PostgreSQL veritabanı. Sunucu yoksa bulut testleri atlanır.</summary>
+public sealed class PostgresDatabase : IAsyncDisposable
+{
+    public static readonly string AdminConnectionString =
+        Environment.GetEnvironmentVariable("TURNIKE_TEST_PG")
+        ?? "Host=localhost;Port=5432;Username=turnike;Password=turnike;Database=postgres;Timeout=3";
+
+    private PostgresDatabase(string name, string connectionString)
+    {
+        Name = name;
+        ConnectionString = connectionString;
+    }
+
+    public string Name { get; }
+
+    public string ConnectionString { get; }
+
+    public static async Task<PostgresDatabase?> TryCreateAsync()
+    {
+        var name = "turnike_test_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await using var conn = new NpgsqlConnection(AdminConnectionString);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand($"CREATE DATABASE {name}", conn);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        catch (Exception e) when (e is NpgsqlException or System.Net.Sockets.SocketException or TimeoutException)
+        {
+            return null;
+        }
+
+        var cs = new NpgsqlConnectionStringBuilder(AdminConnectionString) { Database = name, Pooling = false }.ToString();
+        return new PostgresDatabase(name, cs);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await using var conn = new NpgsqlConnection(AdminConnectionString);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {Name} WITH (FORCE)", conn);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        catch (NpgsqlException)
+        {
+            // Temizlik başarısızsa test sonucu etkilenmez.
+        }
+    }
+}
+
+public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
+{
+    public const string AdminKey = "test-admin";
+    public const string TenantA = "tenant-a";
+    public const string TenantB = "tenant-b";
+
+    private readonly string _connectionString;
+
+    public CloudHost(string connectionString)
+    {
+        _connectionString = connectionString;
+    }
+
+    public static IReadOnlyList<(string EdgeId, string Tenant, string Key)> EdgeKeys { get; } =
+    [
+        ("edge-1", TenantA, "key-edge-1"),
+        ("edge-2", TenantA, "key-edge-2"),
+        ("edge-b", TenantB, "key-edge-b"),
+    ];
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+        builder.ConfigureAppConfiguration((_, c) =>
+        {
+            var settings = new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Cloud"] = _connectionString,
+                ["Cloud:AdminKey"] = AdminKey,
+                ["Logging:LogLevel:Default"] = "Warning",
+            };
+            for (var i = 0; i < EdgeKeys.Count; i++)
+            {
+                settings[$"Cloud:Edges:{i}:EdgeId"] = EdgeKeys[i].EdgeId;
+                settings[$"Cloud:Edges:{i}:TenantId"] = EdgeKeys[i].Tenant;
+                settings[$"Cloud:Edges:{i}:ApiKey"] = EdgeKeys[i].Key;
+            }
+
+            c.AddInMemoryCollection(settings);
+        });
+    }
+
+    public HttpClient Admin()
+    {
+        var c = CreateClient();
+        c.DefaultRequestHeaders.Add("X-Admin-Key", AdminKey);
+        return c;
+    }
+
+    public HttpClient AsEdge(string edgeId)
+    {
+        var key = EdgeKeys.First(k => k.EdgeId == edgeId).Key;
+        var c = CreateClient();
+        c.DefaultRequestHeaders.Add("X-Edge-Id", edgeId);
+        c.DefaultRequestHeaders.Add("X-Api-Key", key);
+        return c;
+    }
+
+    public async Task SetupExhibitionAsync(string tenant, string exhibitionId, string reentryMode = "Warn", string[]? days = null)
+    {
+        using var admin = Admin();
+        (await admin.PostAsJsonAsync("/api/tenants", new CreateTenantRequest(tenant, tenant))).EnsureSuccessStatusCode();
+        var resp = await admin.PostAsJsonAsync("/api/exhibitions", new CreateExhibitionRequest(
+            tenant, exhibitionId, "Test Fuarı", "Europe/Istanbul", [.. (days ?? ["2026-12-15", "2026-12-16", "2026-12-17"])],
+            reentryMode, 8000));
+        Assert.True(resp.IsSuccessStatusCode, await resp.Content.ReadAsStringAsync());
+    }
+
+    public async Task<ImportResult> ImportAsync(string exhibitionId, string csv, bool dryRun = false, bool revokeMissing = false)
+    {
+        using var admin = Admin();
+        var resp = await admin.PostAsync($"/api/exhibitions/{exhibitionId}/imports?dryRun={dryRun}&revokeMissing={revokeMissing}",
+            new StringContent(csv, System.Text.Encoding.UTF8, "text/csv"));
+        Assert.True(resp.IsSuccessStatusCode, await resp.Content.ReadAsStringAsync());
+        return (await resp.Content.ReadFromJsonAsync<ImportResult>(Json.Options))!;
+    }
+
+    public async Task<ExhibitionSummary> SummaryAsync(string exhibitionId)
+    {
+        using var admin = Admin();
+        return (await admin.GetFromJsonAsync<ExhibitionSummary>($"/api/exhibitions/{exhibitionId}/summary", Json.Options))!;
+    }
+
+    public async Task<List<CloudTicket>> TicketsAsync(string exhibitionId) =>
+        await Services.GetRequiredService<CloudStore>().TicketsAsync(exhibitionId, CancellationToken.None);
+}
+
+/// <summary>Bir Edge örneği. Aynı veritabanı yoluyla yeniden oluşturmak yeniden başlatmayı taklit eder.</summary>
+public sealed class EdgeHost : WebApplicationFactory<EdgeEntryPoint>
+{
+    private readonly EdgeConfig _config;
+
+    public EdgeHost(EdgeConfig config, FakeTimeProvider time, CloudHost? cloud = null, NetworkSwitch? network = null)
+    {
+        _config = config;
+        Time = time;
+        Cloud = cloud;
+        Network = network ?? new NetworkSwitch();
+    }
+
+    public FakeTimeProvider Time { get; }
+
+    public CloudHost? Cloud { get; }
+
+    public NetworkSwitch Network { get; }
+
+    public AccessController Controller => Services.GetRequiredService<AccessController>();
+
+    public CloudSync Sync => Services.GetRequiredService<CloudSync>();
+
+    public StorageFaultInjector Faults => Services.GetRequiredService<StorageFaultInjector>();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+        builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(_config.ToSettings(Cloud is not null)));
+        builder.ConfigureLogging(l => l.SetMinimumLevel(LogLevel.Warning));
+        builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton<TimeProvider>(Time);
+            if (Cloud is not null)
+            {
+                services.AddHttpClient(CloudSync.HttpClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => Cloud.Server.CreateHandler())
+                    .AddHttpMessageHandler(() => new PassThrough(Network));
+            }
+        });
+    }
+
+    public HttpClient Device()
+    {
+        var c = CreateClient();
+        c.DefaultRequestHeaders.Add("X-Device-Key", EdgeConfig.DeviceKey);
+        return c;
+    }
+
+    public HttpClient Kiosk()
+    {
+        var c = CreateClient();
+        c.DefaultRequestHeaders.Add("X-Kiosk-Key", EdgeConfig.KioskKey);
+        return c;
+    }
+
+    public HttpClient AdminClient()
+    {
+        var c = CreateClient();
+        c.DefaultRequestHeaders.Add("X-Admin-Key", EdgeConfig.AdminKey);
+        return c;
+    }
+
+    public async Task<EdgeStatus> StatusAsync()
+    {
+        using var c = CreateClient();
+        return (await c.GetFromJsonAsync<EdgeStatus>("/api/status", Json.Options))!;
+    }
+
+    /// <summary>NetworkSwitch örneğini birden çok istemci zincirinde paylaşmak için ince sarmalayıcı.</summary>
+    private sealed class PassThrough(NetworkSwitch inner) : DelegatingHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref inner.Requests);
+            switch (inner.State)
+            {
+                case NetworkSwitch.Mode.Down:
+                    throw new HttpRequestException("Simulated WAN outage");
+                case NetworkSwitch.Mode.DropResponse:
+                    var resp = await base.SendAsync(request, ct);
+                    resp.Dispose();
+                    throw new HttpRequestException("Simulated lost response after server processed the request");
+                default:
+                    return await base.SendAsync(request, ct);
+            }
+        }
+    }
+}
+
+public sealed record LaneConfig(string LaneId, string GateGroup, Direction Direction, SensorProfile Sensor, int DeadlineMs = 1500, bool ReplayOpensGate = false);
+
+public sealed class EdgeConfig
+{
+    public const string DeviceKey = "dev-key";
+    public const string KioskKey = "kiosk-key";
+    public const string AdminKey = "edge-admin";
+
+    public string EdgeId { get; init; } = "edge-1";
+
+    public string TenantId { get; init; } = CloudHost.TenantA;
+
+    public string ExhibitionId { get; init; } = "expo-1";
+
+    public string DatabasePath { get; init; } = Path.Combine(Path.GetTempPath(), "turnike-tests", Guid.NewGuid().ToString("N"), "edge.db");
+
+    public List<LaneConfig> Lanes { get; init; } =
+    [
+        new("G1", "main", Direction.Entry, SensorProfile.None),
+        new("C1", "main", Direction.Exit, SensorProfile.None),
+    ];
+
+    public string StandaloneReentryMode { get; init; } = "Warn";
+
+    public string[] StandaloneDays { get; init; } = ["2026-12-15", "2026-12-16", "2026-12-17"];
+
+    public Dictionary<string, string?> ToSettings(bool withCloud)
+    {
+        var s = new Dictionary<string, string?>
+        {
+            ["Edge:EdgeId"] = EdgeId,
+            ["Edge:TenantId"] = TenantId,
+            ["Edge:ExhibitionId"] = ExhibitionId,
+            ["Edge:DatabasePath"] = DatabasePath,
+            ["Edge:DeviceKey"] = DeviceKey,
+            ["Edge:KioskKey"] = KioskKey,
+            ["Edge:AdminKey"] = AdminKey,
+            ["Edge:SweepIntervalMs"] = "3600000",
+            ["Edge:Cloud:BaseUrl"] = withCloud ? "http://cloud.test/" : "",
+            ["Edge:Cloud:ApiKey"] = withCloud ? CloudHost.EdgeKeys.First(k => k.EdgeId == EdgeId).Key : "",
+            ["Edge:Cloud:BackgroundSync"] = "false",
+            ["Edge:Cloud:BatchSize"] = "500",
+            ["Edge:StandalonePolicy:ReentryMode"] = StandaloneReentryMode,
+            ["Logging:LogLevel:Default"] = "Warning",
+        };
+        for (var i = 0; i < StandaloneDays.Length; i++)
+        {
+            s[$"Edge:StandalonePolicy:Days:{i}"] = StandaloneDays[i];
+        }
+
+        for (var i = 0; i < Lanes.Count; i++)
+        {
+            var l = Lanes[i];
+            s[$"Edge:Lanes:{i}:LaneId"] = l.LaneId;
+            s[$"Edge:Lanes:{i}:GateGroup"] = l.GateGroup;
+            s[$"Edge:Lanes:{i}:Direction"] = l.Direction.ToString();
+            s[$"Edge:Lanes:{i}:Sensor"] = l.Sensor.ToString();
+            s[$"Edge:Lanes:{i}:DeadlineMs"] = l.DeadlineMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            s[$"Edge:Lanes:{i}:ReplayOpensGate"] = l.ReplayOpensGate.ToString();
+        }
+
+        return s;
+    }
+}
+
+public static class TestClock
+{
+    /// <summary>2026-12-15 10:00 İstanbul.</summary>
+    public static FakeTimeProvider Create() => new(new DateTimeOffset(2026, 12, 15, 7, 0, 0, TimeSpan.Zero));
+}
+
+public static class HttpAssert
+{
+    public static async Task<T> OkAsync<T>(this Task<HttpResponseMessage> call)
+    {
+        using var resp = await call;
+        var body = await resp.Content.ReadAsStringAsync();
+        Assert.True(resp.StatusCode == HttpStatusCode.OK, $"{(int)resp.StatusCode}: {body}");
+        return Json.Deserialize<T>(body);
+    }
+}
