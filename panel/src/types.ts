@@ -209,3 +209,11 @@ export type SigningKey = {
 export type SignedCodeResult = {
   code: string; codeId: string; ticketId: string; kid: string; expiresAt: string; revokedPrevious: string[]; listVersion: number | null;
 };
+
+export type AutoCheck = { passed: boolean; detail: string };
+export type CheckItemView = {
+  key: string; phase: string; title: string; evidence: string; role: string; required: boolean; status: string;
+  note: string | null; owner: string | null; updatedAt: string | null; updatedBy: string | null; auto: AutoCheck | null;
+};
+export type PhaseSummary = { total: number; ready: number; open: number; complete: boolean; autoFailing: number };
+export type ChecklistView = { exhibitionId: string; items: CheckItemView[]; phases: Record<string, PhaseSummary> };

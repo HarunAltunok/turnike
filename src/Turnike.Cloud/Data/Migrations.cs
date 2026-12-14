@@ -14,7 +14,7 @@ public static class Migrations
         "exhibitions", "tickets", "list_versions", "imports", "events", "event_conflicts", "edge_streams",
         "decisions", "ticket_state_view", "audit_log", "exhibition_authority", "authority_log", "review_items",
         "integration_requests", "accept_counters", "edge_list_status", "webhook_endpoints", "webhook_deliveries",
-        "edge_health", "alarms", "exhibition_purges", "signing_keys", "signed_codes",
+        "edge_health", "alarms", "exhibition_purges", "signing_keys", "signed_codes", "exhibition_checklist",
     ];
 
     private static readonly (int Version, string Name, string Sql)[] All =
@@ -396,6 +396,20 @@ public static class Migrations
                 revoked_at timestamptz,
                 revoked_by text);
             CREATE INDEX ix_signed_codes_ticket ON signed_codes(exhibition_id, ticket_id);
+            """),
+        (7, "event-checklist", """
+            -- Etkinlik kontrol listesi (Master 19.3, 19.4). Maddeler kodda sabit; burada yalnız kim neyi ne zaman işaretledi.
+            CREATE TABLE exhibition_checklist(
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                exhibition_id text NOT NULL,
+                item_key text NOT NULL,
+                status text NOT NULL CHECK (status IN ('open','done','accepted_risk','na')),
+                note text,
+                owner text,
+                updated_at timestamptz NOT NULL,
+                updated_by text,
+                PRIMARY KEY (exhibition_id, item_key),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
             """),
     ];
 

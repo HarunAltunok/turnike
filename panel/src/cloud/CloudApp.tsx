@@ -9,9 +9,10 @@ import { Action, Counts, Decisions, Empty, ErrorNote, Field, Freshness, dateTime
 import { ListTab } from "./Imports";
 import { AuditTab, ExhibitionsTab, IntegrationsTab, PlatformTab, UsersTab } from "./Admin";
 import { enc, type Ctx, type Revisions } from "./ctx";
+import { ChecklistTab } from "./Checklist";
 import { AlarmBanner, AlarmsTab, EdgeHealthTable, useOpenAlarms } from "./Alarms";
 
-type Tab = "overview" | "alarms" | "list" | "reviews" | "field" | "report" | "exhibitions" | "integrations" | "users" | "audit" | "platform";
+type Tab = "overview" | "alarms" | "list" | "reviews" | "field" | "checklist" | "report" | "exhibitions" | "integrations" | "users" | "audit" | "platform";
 
 const tabs: { id: Tab; label: string; need: string; needsExhibition: boolean }[] = [
   { id: "overview", label: "Genel bakış", need: "viewer", needsExhibition: true },
@@ -19,6 +20,7 @@ const tabs: { id: Tab; label: string; need: string; needsExhibition: boolean }[]
   { id: "list", label: "Liste ve biletler", need: "viewer", needsExhibition: true },
   { id: "reviews", label: "İnceleme", need: "viewer", needsExhibition: true },
   { id: "field", label: "Saha ve yetki", need: "viewer", needsExhibition: true },
+  { id: "checklist", label: "Kontrol listesi", need: "viewer", needsExhibition: true },
   { id: "report", label: "Rapor", need: "viewer", needsExhibition: true },
   { id: "exhibitions", label: "Etkinlikler", need: "viewer", needsExhibition: false },
   { id: "integrations", label: "Entegrasyon", need: "tenant_admin", needsExhibition: false },
@@ -139,6 +141,7 @@ function Body({ ctx, tab, chooseTab, live, isPlatform, tenant, tenants, reloadTe
       {!noExhibition && current.id === "list" && <ListTab ctx={ctx} />}
       {!noExhibition && current.id === "reviews" && <Reviews ctx={ctx} />}
       {!noExhibition && current.id === "field" && <FieldTab ctx={ctx} />}
+      {!noExhibition && current.id === "checklist" && <ChecklistTab ctx={ctx} />}
       {!noExhibition && current.id === "report" && <Report ctx={ctx} />}
       {current.id === "exhibitions" && <ExhibitionsTab ctx={ctx} exhibitions={exhibitions.data ?? []} onCreated={(id) => { setExRev((r) => r + 1); choose(id); }} />}
       {current.id === "integrations" && <IntegrationsTab ctx={ctx} exhibitions={exhibitions.data ?? []} />}

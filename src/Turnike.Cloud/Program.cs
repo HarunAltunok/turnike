@@ -60,6 +60,7 @@ builder.Services.AddSingleton<LiveNotifier>();
 builder.Services.AddSingleton<MonitoringStore>();
 builder.Services.AddSingleton<Retention>();
 builder.Services.AddSingleton<SignedCodes>();
+builder.Services.AddSingleton<Checklist>();
 builder.Services.AddHostedService<RetentionService>();
 builder.Services.AddSingleton<AlarmMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlarmMonitor>());
@@ -305,6 +306,35 @@ app.MapPost("/api/alarms/{alarmId:long}/ack", (long alarmId, AckAlarmRequest r, 
 
 app.MapGet("/api/edge-health", (string? tenantId, HttpContext http, MonitoringStore m, CancellationToken ct) =>
     Handle(() => m.HealthAsync(Caller.From(http.User).TenantFor(tenantId), ct))).RequireAuthorization(Policies.Viewer);
+
+// ---- Etkinlik kontrol listesi (Master 19.3, 19.4) ----
+app.MapGet("/api/exhibitions/{exhibitionId}/checklist", (string exhibitionId, HttpContext http, Checklist cl, IdentityStore id, CancellationToken ct) =>
+    Handle(async () => await cl.GetAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+app.MapPut("/api/exhibitions/{exhibitionId}/checklist/{key}", (string exhibitionId, string key, CheckUpdate u, HttpContext http, Checklist cl,
+    IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    var v = await cl.UpdateAsync(tenant, exhibitionId, key, u, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "checklist_" + u.Status!.Trim().ToLowerInvariant(), $"{exhibitionId}/{key}", u.Note, Ip(http), ct);
+    return v;
+})).RequireAuthorization(Policies.Operator);
+
+app.MapGet("/api/exhibitions/{exhibitionId}/checklist.md", async (string exhibitionId, HttpContext http, Checklist cl, IdentityStore id,
+    CancellationToken ct) =>
+{
+    try
+    {
+        var md = await cl.RecordAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct);
+        return Results.Text(md, "text/markdown; charset=utf-8");
+    }
+    catch (CloudRequestException e)
+    {
+        return Results.Json(new { error = e.Message }, statusCode: e.StatusCode);
+    }
+}).RequireAuthorization(Policies.Viewer);
 
 // ---- İmzalı QR (Master 12.4) ----
 app.MapGet("/api/signing-keys", (string? tenantId, HttpContext http, SignedCodes sc, CancellationToken ct) =>
