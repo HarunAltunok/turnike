@@ -9,7 +9,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/edge-api": { target: "http://localhost:5080", rewrite: (p) => p.replace(/^\/edge-api/, "") },
-      "/cloud-api": { target: "http://localhost:5090", rewrite: (p) => p.replace(/^\/cloud-api/, "") },
+      "/cloud-api": { target: "http://localhost:5090", ws: true, rewrite: (p) => p.replace(/^\/cloud-api/, "") },
     },
   },
 });

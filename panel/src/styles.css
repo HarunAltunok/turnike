@@ -53,3 +53,46 @@ th { color: var(--muted); font-weight: 500; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0 0 14px; font-size: 13px; }
 dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
 .warn { color: var(--warn); } .bad { color: var(--bad); }
+h3 { font-size: 14px; margin: 16px 0 8px; }
+input, select, textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); }
+textarea { width: 100%; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--bg); padding: 1px 4px; border-radius: 4px; }
+.btn { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.danger { color: var(--bad); border-color: var(--bad); }
+.btn.armed { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); }
+.link { border: 0; background: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0 0 0 8px; }
+.action { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ok-text { color: var(--ok); }
+.error-note { background: var(--bad-bg); color: var(--bad); padding: 8px 12px; border-radius: 8px; margin: 8px 0; font-size: 13px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 200px; }
+.field input, .field select { color: var(--text); font-size: 14px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 12px; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.ops { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
+.userbar { text-align: right; font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+.toolbar { display: flex; gap: 16px; align-items: flex-end; flex-wrap: wrap; margin: 12px 0; }
+.tabs { display: flex; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.tabs button { border: 0; background: none; color: var(--muted); padding: 8px 12px; cursor: pointer; font: inherit; font-size: 14px; border-bottom: 2px solid transparent; }
+.tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.live-dot { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); }
+.live-dot.live { background: var(--ok-bg); color: var(--ok); }
+.live-dot::before { content: "●"; margin-right: 6px; }
+.login { max-width: 380px; margin: 40px auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.login h2 { font-size: 18px; margin: 0; }
+.login .field { min-width: 0; }
+.secret { border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 12px; margin: 8px 0 14px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.secret code { font-size: 13px; word-break: break-all; background: var(--card); padding: 6px 8px; }
+.pager { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+.scroll { overflow-x: auto; max-height: 520px; overflow-y: auto; }
+.sub { border-left: 3px solid var(--accent); padding: 8px 0 8px 12px; margin: 8px 0 16px; }
+.row-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.inline-form { display: inline-flex; gap: 6px; align-items: center; }
+.wrap { word-break: break-all; }
+.strike { text-decoration: line-through; }
+tr.selected td { background: var(--info-bg); }
+.import-summary { margin-top: 12px; }
+.action > span { font-size: 13px; }

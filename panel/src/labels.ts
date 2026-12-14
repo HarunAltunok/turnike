@@ -29,3 +29,39 @@ export function ago(iso: string | null | undefined, now: number): string {
 export function time(iso: string): string {
   return new Date(iso).toLocaleTimeString("tr-TR", { timeZone: "Europe/Istanbul" });
 }
+
+export const roleLabel: Record<string, string> = {
+  platform_admin: "Platform yöneticisi",
+  tenant_admin: "Firma yöneticisi",
+  operator: "Saha sorumlusu",
+  viewer: "İzleyici / hat görevlisi",
+};
+
+export const reviewKindLabel: Record<string, string> = {
+  authority_duplicate_epoch: "Aynı dönemde iki kutu yetki iddia etti",
+  authority_overlap: "Yetkisi düşmüş kutudan giriş kaydı geldi",
+};
+
+export const verdictLabel: Record<string, string> = {
+  holder: "Yetkili",
+  adopt: "Yetkiyi devralmalı",
+  superseded: "Yetkisi devredilmiş (girişler kapalı)",
+};
+
+export const ticketStatusLabel: Record<string, string> = { Active: "Geçerli", Revoked: "İptal" };
+
+export const sourceLabel: Record<string, string> = { List: "Liste", Kiosk: "Kiosk", Api: "Kayıt firması API" };
+
+export const webhookCategories: { id: string; label: string }[] = [
+  { id: "pass", label: "Geçiş ve kararlar" },
+  { id: "ticket", label: "Bilet (iptal, kioskta üretilen)" },
+  { id: "list", label: "Liste yayını" },
+  { id: "review", label: "İnceleme kaydı" },
+  { id: "authority", label: "Karar yetkisi değişimi" },
+];
+
+export const deliveryStatusLabel: Record<string, string> = {
+  pending: "Bekliyor", sending: "Gönderiliyor", delivered: "Teslim edildi", failed: "Reddedildi", dead: "Denemeler tükendi", skipped: "Atlandı",
+};
+
+export const directionLabel: Record<string, string> = { Entry: "Giriş", Exit: "Çıkış" };
