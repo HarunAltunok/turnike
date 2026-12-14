@@ -110,6 +110,11 @@ public sealed class AccessController
             throw new InvalidOperationException($"Hat yapılandırması hatalı: '{duplicate.Key}' boş veya tekrarlı.");
         }
 
+        if (_options.Lanes.FirstOrDefault(l => l.Shadow && l.Command is not null) is { } bad)
+        {
+            throw new InvalidOperationException($"Gölge hattı '{bad.LaneId}' kapı komutu taşıyamaz (Master 19.1 adım 3).");
+        }
+
         _laneOptions = _options.Lanes.ToDictionary(l => l.LaneId, StringComparer.Ordinal);
         _lanes = _options.Lanes.ToDictionary(l => l.LaneId, l => l.ToLane(), StringComparer.Ordinal);
         Metrics = new LatencyRecorder();
@@ -337,9 +342,16 @@ public sealed class AccessController
         var decision = DecisionEngine.Evaluate(new ScanInput(ticket, lane, policy, before, now, grantId, Ready, _clockTrusted,
             Authoritative: _fence is null, TakeoverGapUnresolved: _gapUnresolved, CredentialError: credentialError));
 
+        if (laneOpt.Shadow)
+        {
+            // Gölge: karar kaydedilir, durum ve izin oluşmaz; yanıt açma değildir.
+            decision = decision with { NewState = null, Grant = null };
+            signedNew = null;
+        }
+
         // Süre bütçesi: kalıcı yazmadan önce aşılmışsa izin üretme.
         var deadline = TimeSpan.FromMilliseconds(budgetMs);
-        if (decision.OpensGate && _time.GetElapsedTime(arrivalTs) > deadline)
+        if (decision.OpensGate && !laneOpt.Shadow && _time.GetElapsedTime(arrivalTs) > deadline)
         {
             decision = new Decision(Outcome.Deny, Reason.DeadlineExceeded, decision.Warnings,
                 decision.NewState is { } ns && ns.Presence == Presence.Uncertain && before.Presence != Presence.Uncertain ? ns : null, null);
@@ -352,7 +364,7 @@ public sealed class AccessController
         var supersededGrant = decision.Grant is not null && before.Pending is not null ? before.Pending.GrantId : null;
 
         var response = new ScanResponse(
-            decision.OpensGate, decision.Outcome, decision.Reason, decision.Warnings,
+            decision.OpensGate && !laneOpt.Shadow, decision.Outcome, decision.Reason, decision.Warnings,
             decision.Grant?.GrantId, decision.Grant?.ExpiresAt, decision.Grant?.AwaitsSensor ?? false,
             attemptId, false, Display(decision), _listVersion);
 
@@ -411,7 +423,7 @@ public sealed class AccessController
                     b.Grant(newGrant);
                 }
 
-                b.Outbox(DecisionEvent(now, attemptId, requestId, lane, ticket, codeHash, decision, signed));
+                b.Outbox(DecisionEvent(now, attemptId, requestId, lane, ticket, codeHash, decision, signed, laneOpt.Shadow));
                 b.Meta("last_trusted_ms", now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
             });
         }
@@ -450,14 +462,14 @@ public sealed class AccessController
         Remember(now, lane.LaneId, decision, ticket);
 
         // Kalıcı yazma sırasında süre dolduysa açma gönderilmez; teslim edilmediği ayrı kayda bağlanır (Master 9.1 adım 8).
-        if (decision.OpensGate && _time.GetElapsedTime(arrivalTs) > deadline)
+        if (decision.OpensGate && !laneOpt.Shadow && _time.GetElapsedTime(arrivalTs) > deadline)
         {
             return UndoGrant(lane, requestId, ticket, before, decision.NewState, newGrant, response, now,
                 "deadline_exceeded", Reason.DeadlineExceeded, "Süre doldu, tekrar okutun");
         }
 
         // Ayrı kapı komutu olan hatta karar henüz uygulanmadı; komut sonucu gelene kadar geri alma bilgisi tutulur.
-        if (decision.OpensGate && (laneOpt.Command is not null || deferredCommand))
+        if (decision.OpensGate && !laneOpt.Shadow && (laneOpt.Command is not null || deferredCommand))
         {
             PruneUndoable(now);
             _undoable[attemptId] = new Undoable(lane, requestId, ticket, before, decision.NewState, newGrant, response, now);
@@ -1458,8 +1470,9 @@ public sealed class AccessController
     }
 
     private OutboxEvent DecisionEvent(DateTimeOffset now, string attemptId, string requestId, Lane lane, Ticket? ticket,
-        string codeHash, Decision d, SignedQrResult? signed = null) => Event(EventTypes.Decision, now, new
+        string codeHash, Decision d, SignedQrResult? signed = null, bool shadow = false) => Event(EventTypes.Decision, now, new
         {
+            shadow,
             signed = signed is null ? null : new
             {
                 status = signed.Status.ToString(),
