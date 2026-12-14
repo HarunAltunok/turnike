@@ -172,11 +172,13 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
 public sealed class EdgeHost : WebApplicationFactory<EdgeEntryPoint>
 {
     private readonly EdgeConfig _config;
+    private readonly TimeProvider _provider;
 
-    public EdgeHost(EdgeConfig config, FakeTimeProvider time, CloudHost? cloud = null, NetworkSwitch? network = null)
+    public EdgeHost(EdgeConfig config, FakeTimeProvider time, CloudHost? cloud = null, NetworkSwitch? network = null, bool realStopwatch = false)
     {
         _config = config;
         Time = time;
+        _provider = realStopwatch ? new HybridTimeProvider(time) : time;
         Cloud = cloud;
         Network = network ?? new NetworkSwitch();
     }
@@ -201,7 +203,7 @@ public sealed class EdgeHost : WebApplicationFactory<EdgeEntryPoint>
         builder.ConfigureServices(services =>
         {
             services.RemoveAll<TimeProvider>();
-            services.AddSingleton<TimeProvider>(Time);
+            services.AddSingleton(_provider);
             if (Cloud is not null)
             {
                 services.AddHttpClient(CloudSync.HttpClientName)
@@ -339,4 +341,17 @@ public static class HttpAssert
         Assert.True(resp.StatusCode == HttpStatusCode.OK, $"{(int)resp.StatusCode}: {body}");
         return Json.Deserialize<T>(body);
     }
+}
+
+/// <summary>
+/// Duvar saati sahte (etkinlik günü sabit), süre ölçümü gerçek. Yük testinde gecikme gerçek ölçülür,
+/// geçerlilik günü ise deterministik kalır.
+/// </summary>
+public sealed class HybridTimeProvider(FakeTimeProvider wall) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => wall.GetUtcNow();
+
+    public override long GetTimestamp() => global::System.Diagnostics.Stopwatch.GetTimestamp();
+
+    public override long TimestampFrequency => global::System.Diagnostics.Stopwatch.Frequency;
 }
