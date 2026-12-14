@@ -932,6 +932,8 @@ public sealed class AccessController
 
     public EdgeStatus Status()
     {
+        // Kuyruk sayımı ayrı okuma bağlantısıyla, karar kilidi dışında yapılır; panel sorgusu okutmaları bekletmesin.
+        var outbox = _store.OutboxCounts();
         _gate.Wait();
         try
         {
@@ -964,7 +966,6 @@ public sealed class AccessController
                 }
             }
 
-            var outbox = _store.OutboxCounts();
             return new EdgeStatus(
                 _options.EdgeId, _options.ExhibitionId, Ready, NotReadyReasons(), _clockTrusted, _storageHealthy,
                 _listVersion, _listDigest, _byId.Count, _byId.Values.Count(t => t.Source == TicketSource.Kiosk),
