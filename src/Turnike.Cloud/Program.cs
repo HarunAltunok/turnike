@@ -52,6 +52,9 @@ builder.Services.AddSingleton<CloudDb>();
 builder.Services.AddSingleton<CloudStore>();
 builder.Services.AddSingleton<IdentityStore>();
 builder.Services.AddSingleton<AuthorityStore>();
+builder.Services.AddSingleton<ReportStore>();
+builder.Services.AddSingleton<LiveNotifier>();
+builder.Services.AddSignalR();
 builder.Services.AddSingleton<Turnike.Cloud.Integration.IntegrationStore>();
 builder.Services.AddSingleton<Turnike.Cloud.Integration.WebhookSecretProtector>();
 builder.Services.AddSingleton<Turnike.Cloud.Integration.WebhookStore>();
@@ -131,6 +134,9 @@ if (cloudOptions.CorsOrigins.Count > 0)
     app.UseCors();
 }
 
+// Panel derlemesi (deploy/publish.sh wwwroot'a koyar). Yoksa yalnız API çalışır.
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -265,6 +271,12 @@ app.MapPost("/api/users/{userId:guid}/password", (Guid userId, ResetPasswordRequ
     return new { userId, reset = true };
 })).RequireAuthorization(Policies.TenantAdmin);
 
+app.MapGet("/api/audit", (string? tenantId, long? before, int? limit, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    return await id.AuditLogAsync(c.TenantFor(tenantId), before, limit ?? 100, ct);
+})).RequireAuthorization(Policies.TenantAdmin);
+
 // ---- Etkinlik ve liste ----
 app.MapGet("/api/exhibitions", (string? tenantId, HttpContext http, CloudStore s, CancellationToken ct) =>
     Handle(() => s.ExhibitionsAsync(Caller.From(http.User).TenantFor(tenantId), ct))).RequireAuthorization(Policies.Viewer);
@@ -279,7 +291,7 @@ app.MapPost("/api/exhibitions", (CreateExhibitionRequest r, HttpContext http, Cl
 })).RequireAuthorization(Policies.TenantAdmin);
 
 app.MapPost("/api/exhibitions/{exhibitionId}/imports", async (string exhibitionId, bool? dryRun, bool? revokeMissing,
-    HttpRequest http, CloudStore s, IdentityStore id, CancellationToken ct) => await Handle(async () =>
+    HttpRequest http, CloudStore s, IdentityStore id, LiveNotifier live, CancellationToken ct) => await Handle(async () =>
 {
     var c = Caller.From(http.HttpContext.User);
     var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
@@ -289,6 +301,7 @@ app.MapPost("/api/exhibitions/{exhibitionId}/imports", async (string exhibitionI
     var result = await s.ImportAsync(tenant, exhibitionId, TicketImport.Parse(bytes), bytes, dryRun ?? false, revokeMissing ?? false, c.Actor, ct);
     if (result.Applied)
     {
+        live.Notify(tenant, exhibitionId, LiveKinds.List);
         await id.AuditAsync(tenant, c.Actor, "list_imported", exhibitionId,
             $"version={result.Version} added={result.Added} updated={result.Updated} revoked={result.RevokedMissing}", Ip(http.HttpContext), ct);
     }
@@ -297,14 +310,44 @@ app.MapPost("/api/exhibitions/{exhibitionId}/imports", async (string exhibitionI
 })).RequireAuthorization(Policies.Operator);
 
 app.MapPost("/api/exhibitions/{exhibitionId}/tickets/{ticketId}/revoke", (string exhibitionId, string ticketId, HttpContext http,
-    CloudStore s, IdentityStore id, CancellationToken ct) => Handle(async () =>
+    CloudStore s, IdentityStore id, LiveNotifier live, CancellationToken ct) => Handle(async () =>
 {
     var c = Caller.From(http.User);
     var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
     var version = await s.RevokeTicketAsync(tenant, exhibitionId, ticketId, ct);
+    live.Notify(tenant, exhibitionId, LiveKinds.List);
     await id.AuditAsync(tenant, c.Actor, "ticket_revoked", ticketId, $"version={version}", Ip(http), ct);
     return new { version };
 })).RequireAuthorization(Policies.Operator);
+
+// Bilet arama (görevli masası, iptal). QR kodu yanıtta yoktur; yalnız son 4 karakter ipucu olarak döner.
+// q: dış referans veya bilet kimliği parçası, ya da kodun tamamı (tam eşleşme).
+app.MapGet("/api/exhibitions/{exhibitionId}/tickets", (string exhibitionId, string? q, string? status, int? limit, int? offset,
+    HttpContext http, CloudStore s, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var tenant = await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct);
+    IEnumerable<CloudTicket> all = await s.TicketsAsync(tenant, exhibitionId, ct);
+    if (!string.IsNullOrWhiteSpace(status))
+    {
+        all = all.Where(t => string.Equals(t.Status, status, StringComparison.OrdinalIgnoreCase));
+    }
+
+    if (!string.IsNullOrWhiteSpace(q))
+    {
+        var term = q.Trim();
+        all = all.Where(t => t.Code == term
+            || t.TicketId.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || (t.ExternalRef?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (t.SourceRef?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+    }
+
+    var matched = all.OrderBy(t => t.ExternalRef ?? t.TicketId, StringComparer.Ordinal).ToList();
+    var page = matched.Skip(Math.Max(0, offset ?? 0)).Take(Math.Clamp(limit ?? 100, 1, 500))
+        .Select(t => new TicketListItem(t.TicketId, t.ExternalRef, t.Status, t.Source, t.SourceRef, t.ValidDays, t.GateGroups,
+            t.Code.Length <= 4 ? "…" : "…" + t.Code[^4..]))
+        .ToList();
+    return new TicketPage(matched.Count, page);
+})).RequireAuthorization(Policies.Viewer);
 
 app.MapGet("/api/exhibitions/{exhibitionId}/summary", (string exhibitionId, HttpContext http, CloudStore s, IdentityStore id, CancellationToken ct) =>
     Handle(async () => await s.SummaryAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
@@ -316,11 +359,12 @@ app.MapGet("/api/exhibitions/{exhibitionId}/authority", (string exhibitionId, Ht
 
 // Planlı devir (çevrimiçi): yetki dönem+1 ile yeni kutuya geçer; eski kutu bir sonraki eşitlemede girişte karar üretmeyi bırakır.
 app.MapPost("/api/exhibitions/{exhibitionId}/authority", (string exhibitionId, AssignAuthorityRequest r, HttpContext http, AuthorityStore a,
-    IdentityStore id, CancellationToken ct) => Handle(async () =>
+    IdentityStore id, LiveNotifier live, CancellationToken ct) => Handle(async () =>
 {
     var c = Caller.From(http.User);
     var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
     var result = await a.AssignAsync(tenant, exhibitionId, r, c.Actor, ct);
+    live.Notify(tenant, exhibitionId, LiveKinds.Authority);
     await id.AuditAsync(tenant, c.Actor, "authority_assigned", exhibitionId, $"edge={r.EdgeId} epoch={result.Epoch} reason={r.Reason}", Ip(http), ct);
     return result;
 })).RequireAuthorization(Policies.Operator);
@@ -330,21 +374,31 @@ app.MapGet("/api/exhibitions/{exhibitionId}/reviews", (string exhibitionId, bool
     .RequireAuthorization(Policies.Viewer);
 
 app.MapPost("/api/exhibitions/{exhibitionId}/reviews/{reviewId:long}/resolve", (string exhibitionId, long reviewId, HttpContext http, CloudStore s,
-    IdentityStore id, CancellationToken ct) => Handle(async () =>
+    IdentityStore id, LiveNotifier live, CancellationToken ct) => Handle(async () =>
 {
     var c = Caller.From(http.User);
     var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
     await s.ResolveReviewAsync(tenant, exhibitionId, reviewId, c.Actor, ct);
     await id.AuditAsync(tenant, c.Actor, "review_resolved", reviewId.ToString(System.Globalization.CultureInfo.InvariantCulture), null, Ip(http), ct);
+    live.Notify(tenant, exhibitionId, LiveKinds.Reviews);
     return new { reviewId, resolved = true };
 })).RequireAuthorization(Policies.Operator);
 
 // ---- Edge cihazları ----
 app.MapPost("/api/edge/exhibitions/{exhibitionId}/authority", (string exhibitionId, AuthorityClaim claim, HttpContext http, AuthorityStore a,
-    CancellationToken ct) =>
+    LiveNotifier live, CancellationToken ct) =>
 {
     var c = Caller.From(http.User);
-    return Handle(() => a.ClaimAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), exhibitionId, claim, ct));
+    return Handle(async () =>
+    {
+        var result = await a.ClaimAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), exhibitionId, claim, ct);
+        if (result.Verdict != AuthorityVerdicts.Holder || result.Epoch == claim.Epoch)
+        {
+            live.Notify(c.TenantId!, exhibitionId, LiveKinds.Authority);
+        }
+
+        return result;
+    });
 }).RequireAuthorization(Policies.Edge);
 
 app.MapGet("/api/edge/whoami", (HttpContext http) =>
@@ -367,16 +421,72 @@ app.MapGet("/api/edge/exhibitions/{exhibitionId}/list", async (string exhibition
     }
 }).RequireAuthorization(Policies.Edge);
 
-app.MapPost("/api/edge/ingest", (IngestRequest r, HttpContext http, CloudStore s, CancellationToken ct) =>
+app.MapPost("/api/edge/ingest", (IngestRequest r, HttpContext http, CloudStore s, LiveNotifier live, CancellationToken ct) =>
 {
     var c = Caller.From(http.User);
-    return Handle(() => s.IngestAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), r, ct));
+    return Handle(async () =>
+    {
+        var result = await s.IngestAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), r, ct);
+        var accepted = result.Results.Where(x => x.Status == IngestStatus.Accepted).Select(x => x.EventId).ToHashSet(StringComparer.Ordinal);
+        foreach (var ex in r.Events.Where(e => accepted.Contains(e.EventId)).Select(e => e.ExhibitionId).Distinct(StringComparer.Ordinal))
+        {
+            live.Notify(c.TenantId!, ex, LiveKinds.Events);
+        }
+
+        return result;
+    });
 }).RequireAuthorization(Policies.Edge);
+
+// ---- Raporlar ve dışa aktarım (Master 14.1) ----
+app.MapGet("/api/exhibitions/{exhibitionId}/report", (string exhibitionId, HttpContext http, ReportStore rs, IdentityStore id, CancellationToken ct) =>
+    Handle(async () => await rs.ReportAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+// Toplu dışa aktarım görevli (viewer) için kapalıdır; her indirme kim, ne zaman, hangi kapsam olarak kaydedilir.
+app.MapGet("/api/exhibitions/{exhibitionId}/exports/report.xlsx", async (string exhibitionId, HttpContext http, ReportStore rs, IdentityStore id,
+    CancellationToken ct) =>
+{
+    try
+    {
+        var c = Caller.From(http.User);
+        var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+        var report = await rs.ReportAsync(tenant, exhibitionId, ct);
+        var bytes = ReportStore.ReportWorkbook(report, c.Actor);
+        await id.AuditAsync(tenant, c.Actor, "export_report", exhibitionId, $"lanes={report.Lanes.Count} gaps={report.Gaps.Count}", Ip(http), ct);
+        return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"turnike-{exhibitionId}-rapor-{report.GeneratedAt:yyyyMMdd-HHmm}.xlsx");
+    }
+    catch (CloudRequestException e)
+    {
+        return Results.Json(new { error = e.Message }, statusCode: e.StatusCode);
+    }
+}).RequireAuthorization(Policies.Operator);
+
+app.MapGet("/api/exhibitions/{exhibitionId}/exports/passes.xlsx", async (string exhibitionId, HttpContext http, ReportStore rs, IdentityStore id,
+    TimeProvider time, CancellationToken ct) =>
+{
+    try
+    {
+        var c = Caller.From(http.User);
+        var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+        var rows = await rs.PassesAsync(tenant, exhibitionId, ct);
+        var bytes = ReportStore.PassesWorkbook(rows);
+        await id.AuditAsync(tenant, c.Actor, "export_passes", exhibitionId, $"rows={rows.Count}", Ip(http), ct);
+        return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"turnike-{exhibitionId}-gecisler-{time.GetUtcNow():yyyyMMdd-HHmm}.xlsx");
+    }
+    catch (CloudRequestException e)
+    {
+        return Results.Json(new { error = e.Message }, statusCode: e.StatusCode);
+    }
+}).RequireAuthorization(Policies.Operator);
+
+app.MapHub<LiveHub>(LiveHub.Path);
 
 var version = typeof(CloudEntryPoint).Assembly
     .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
     .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "dev";
-app.MapGet("/health/live", () => Results.Ok(new { live = true, version })).AllowAnonymous();
+app.MapGet("/health/live", () => Results.Ok(new { live = true, component = "cloud", version })).AllowAnonymous();
 
 app.Run();
 
