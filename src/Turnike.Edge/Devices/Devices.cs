@@ -77,7 +77,15 @@ public sealed record LaneDeviceStatus(
     long CommandsUnknown,
     long CommandsExpired,
     string? LastCommandError,
-    DateTimeOffset? LastCommandAt);
+    DateTimeOffset? LastCommandAt)
+{
+    /// <summary>MQTT cihazı bağlı mı (null: bu hatta MQTT cihazı hiç bağlanmadı).</summary>
+    public bool? Online { get; init; }
+
+    public DateTimeOffset? OnlineChangedAt { get; init; }
+
+    public string? Firmware { get; init; }
+}
 
 /// <summary>Hat bazında cihaz/adaptör sağlığı (Master 10.1 "Sağlık"). Yalnız bellekte; yeniden başlamada sıfırlanır.</summary>
 public sealed class DeviceHealth(IOptions<EdgeOptions> options, TimeProvider time)
@@ -92,6 +100,16 @@ public sealed class DeviceHealth(IOptions<EdgeOptions> options, TimeProvider tim
         Interlocked.Increment(ref c.Requests);
         c.LastContact = time.GetUtcNow();
     }
+
+    /// <summary>MQTT cihazının bağlantı durumu (aracıdan veya son vasiyetten).</summary>
+    public void Online(string laneId, bool online)
+    {
+        var c = For(laneId);
+        c.Online = online;
+        c.OnlineChangedAt = time.GetUtcNow();
+    }
+
+    public void Firmware(string laneId, string? firmware) => For(laneId).Firmware = firmware?.Length > 64 ? firmware[..64] : firmware;
 
     public void AuthFailed(string laneId) => Interlocked.Increment(ref For(laneId).AuthFailures);
 
@@ -132,7 +150,12 @@ public sealed class DeviceHealth(IOptions<EdgeOptions> options, TimeProvider tim
             return new LaneDeviceStatus(l.LaneId, l.Command is not null, c.LastContact, Interlocked.Read(ref c.Requests),
                 Interlocked.Read(ref c.AuthFailures), Interlocked.Read(ref c.RateLimited), Interlocked.Read(ref c.Suppressed),
                 Interlocked.Read(ref c.Delivered), Interlocked.Read(ref c.NotApplied), Interlocked.Read(ref c.Unknown),
-                Interlocked.Read(ref c.Expired), c.LastCommandError, c.LastCommandAt);
+                Interlocked.Read(ref c.Expired), c.LastCommandError, c.LastCommandAt)
+            {
+                Online = c.Online,
+                OnlineChangedAt = c.OnlineChangedAt,
+                Firmware = c.Firmware,
+            };
         }).ToList();
 
     private sealed class Counters
@@ -148,6 +171,29 @@ public sealed class DeviceHealth(IOptions<EdgeOptions> options, TimeProvider tim
         public DateTimeOffset? LastContact;
         public DateTimeOffset? LastCommandAt;
         public string? LastCommandError;
+        public bool? Online;
+        public DateTimeOffset? OnlineChangedAt;
+        public string? Firmware;
+    }
+}
+
+/// <summary>Hat başına hız sınırı (HTTP ve MQTT cihaz yolları ortak): takılı kalmış cihaz diğer hatları yavaşlatmasın.</summary>
+public sealed class LaneLimits
+{
+    private readonly ConcurrentDictionary<string, System.Threading.RateLimiting.RateLimiter> _limiters = new(StringComparer.Ordinal);
+
+    public bool TryAcquire(LaneOptions lane)
+    {
+        var limiter = _limiters.GetOrAdd(lane.LaneId, _ => new System.Threading.RateLimiting.FixedWindowRateLimiter(
+            new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = Math.Max(1, lane.MaxRequestsPerSecond),
+                Window = TimeSpan.FromSeconds(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
+        using var lease = limiter.AttemptAcquire();
+        return lease.IsAcquired;
     }
 }
 

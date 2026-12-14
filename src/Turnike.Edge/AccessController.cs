@@ -235,8 +235,10 @@ public sealed class AccessController
     // ---------------------------------------------------------------- Okutma
 
     /// <param name="deadlineMs">Cihazın bildirdiği bekleme sınırından türetilmiş bütçe; hattın sınırından büyükse hattınki geçerlidir.</param>
+    /// <param name="deferredCommand">Açma kararı ayrı bir yolla (ör. MQTT cihaz teyidi) sonradan teyit edilecek; sonuç
+    /// <see cref="ResolveCommandAsync"/> ile bildirilir.</param>
     public async Task<ScanResponse> ScanAsync(string laneId, ScanRequest request, long arrivalTimestamp, CancellationToken ct = default,
-        int? deadlineMs = null)
+        int? deadlineMs = null, bool deferredCommand = false)
     {
         if (!_lanes.TryGetValue(laneId, out var lane))
         {
@@ -259,7 +261,7 @@ public sealed class AccessController
         try
         {
             var budget = Math.Max(1, Math.Min(laneOpt.DeadlineMs, deadlineMs ?? int.MaxValue));
-            var response = ScanLocked(lane, laneOpt, request.RequestId, request.Code, codeHash, arrivalTimestamp, budget);
+            var response = ScanLocked(lane, laneOpt, request.RequestId, request.Code, codeHash, arrivalTimestamp, budget, deferredCommand);
             Metrics.Record(_time.GetElapsedTime(arrivalTimestamp));
             return response;
         }
@@ -269,7 +271,8 @@ public sealed class AccessController
         }
     }
 
-    private ScanResponse ScanLocked(Lane lane, LaneOptions laneOpt, string requestId, string code, string codeHash, long arrivalTs, int budgetMs)
+    private ScanResponse ScanLocked(Lane lane, LaneOptions laneOpt, string requestId, string code, string codeHash, long arrivalTs, int budgetMs,
+        bool deferredCommand)
     {
         var now = _time.GetUtcNow();
 
@@ -395,7 +398,7 @@ public sealed class AccessController
         }
 
         // Ayrı kapı komutu olan hatta karar henüz uygulanmadı; komut sonucu gelene kadar geri alma bilgisi tutulur.
-        if (decision.OpensGate && laneOpt.Command is not null)
+        if (decision.OpensGate && (laneOpt.Command is not null || deferredCommand))
         {
             PruneUndoable(now);
             _undoable[attemptId] = new Undoable(lane, requestId, ticket, before, decision.NewState, newGrant, response, now);
@@ -1436,6 +1439,10 @@ public sealed record EdgeStatus(
     public IReadOnlyList<Devices.LaneDeviceStatus>? Devices { get; init; }
 
     public MqttStatus? Mqtt { get; init; }
+
+    public Devices.DeviceBrokerStatus? DeviceBroker { get; init; }
+
+    public CloudLiveStatus? CloudLive { get; init; }
 }
 
 public sealed record FenceInfo(string HolderEdgeId, int HolderEpoch, DateTimeOffset At, string Source);

@@ -32,6 +32,9 @@ export type EdgeStatus = {
   recent: { at: string; laneId: string; outcome: string; reason: string; warnings: string[]; ticketRef: string | null }[];
   lanes: { laneId: string; gateGroup: string; direction: string; sensor: string; deadlineMs: number }[];
   generatedAt: string;
+  devices: LaneDevice[] | null;
+  deviceBroker: { enabled: boolean; running: boolean; port: number | null; tlsPort: number | null; connectedDevices: number; rejected: number; lastError: string | null } | null;
+  cloudLive: { enabled: boolean; connected: boolean; notifications: number; lastNotificationAt: string | null; lastError: string | null } | null;
   authority: EdgeAuthority | null;
   backup: EdgeBackup | null;
   sync: {
@@ -42,6 +45,22 @@ export type EdgeStatus = {
     consecutiveFailures: number;
     authority: { holderEdgeId: string; epoch: number; verdict: string } | null;
   } | null;
+};
+
+export type LaneDevice = {
+  laneId: string;
+  lastContact: string | null;
+  requests: number;
+  authFailures: number;
+  rateLimited: number;
+  commandsDelivered: number;
+  commandsNotApplied: number;
+  commandsUnknown: number;
+  commandsExpired: number;
+  lastCommandError: string | null;
+  online: boolean | null;
+  onlineChangedAt: string | null;
+  firmware: string | null;
 };
 
 export type CloudSummary = {

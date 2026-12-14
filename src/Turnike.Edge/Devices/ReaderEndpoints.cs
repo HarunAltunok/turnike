@@ -1,7 +1,5 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.Extensions.Options;
 using Turnike.Core;
@@ -25,9 +23,8 @@ public static class ReaderEndpoints
 
     public static void MapReaderEndpoints(this WebApplication app, EdgeOptions edge)
     {
-        var limiters = new ConcurrentDictionary<string, RateLimiter>(StringComparer.Ordinal);
         var lanes = edge.Lanes.ToDictionary(l => l.LaneId, StringComparer.Ordinal);
-        var filter = LaneFilter(edge, lanes, limiters);
+        var filter = LaneFilter(edge, lanes);
 
         var device = app.MapGroup("/api/lanes/{laneId}").AddEndpointFilter(filter).WithMetadata(new BodyLimit(MaxBodyBytes));
 
@@ -200,7 +197,7 @@ public static class ReaderEndpoints
     private static string TrimLineEnd(string s) => s.TrimEnd('\r', '\n');
 
     private static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> LaneFilter(
-        EdgeOptions edge, Dictionary<string, LaneOptions> lanes, ConcurrentDictionary<string, RateLimiter> limiters) =>
+        EdgeOptions edge, Dictionary<string, LaneOptions> lanes) =>
         async (ctx, next) =>
         {
             var http = ctx.HttpContext;
@@ -236,15 +233,7 @@ public static class ReaderEndpoints
                 }
             }
 
-            var limiter = limiters.GetOrAdd(laneId, _ => new FixedWindowRateLimiter(new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = Math.Max(1, lane.MaxRequestsPerSecond),
-                Window = TimeSpan.FromSeconds(1),
-                QueueLimit = 0,
-                AutoReplenishment = true,
-            }));
-            using var lease = limiter.AttemptAcquire();
-            if (!lease.IsAcquired)
+            if (!http.RequestServices.GetRequiredService<LaneLimits>().TryAcquire(lane))
             {
                 health.RateLimited(laneId);
                 return Error(simple, 429, "Hat için istek sınırı aşıldı.");

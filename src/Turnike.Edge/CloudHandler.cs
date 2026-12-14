@@ -46,6 +46,22 @@ public static class CloudHandler
         return handler;
     }
 
+    /// <summary>Canlı kanal WebSocket'i: eşitlemeyle aynı istemci sertifikası ve sunucu kökü sabitlemesi.</summary>
+    public static void ConfigureWebSocket(System.Net.WebSockets.ClientWebSocketOptions ws, EdgeOptions o)
+    {
+        if (!string.IsNullOrEmpty(o.Cloud.ClientCertificatePath))
+        {
+            ws.ClientCertificates = [DeviceCertificates.Load(o.Cloud.ClientCertificatePath, o.Cloud.ClientCertificatePassword, o.Cloud.ClientKeyPath)];
+        }
+
+        if (!string.IsNullOrEmpty(o.Cloud.ServerCaPath))
+        {
+            var root = X509Certificate2.CreateFromPem(File.ReadAllText(o.Cloud.ServerCaPath));
+            ws.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                certificate is not null && ValidateAgainstRoot(new X509Certificate2(certificate), root, errors);
+        }
+    }
+
     /// <summary>Sunucu sertifikası yalnız verilen kökten zincirlenirse ve ad eşleşirse kabul edilir.</summary>
     public static bool ValidateAgainstRoot(X509Certificate2 server, X509Certificate2 root, SslPolicyErrors errors)
     {

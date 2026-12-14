@@ -1,5 +1,8 @@
 # Cihaz bağlantısı (HTTP okuyucu adaptörü)
 
+> ESP32 gibi kendi kartlarımız için ikinci yol: Edge içine gömülü MQTT aracısı. Konular ve açma komutu kuralları
+> `docs/MQTT.md` bölüm 1'de. İki yol aynı karar çekirdeğini, aynı hat anahtarlarını ve aynı hız sınırını kullanır.
+
 Master Mimari bölüm 10'un V1 uygulaması. Okuyucu kararı kendisi vermez; kutuya sorar. Kutu kararı **kalıcı yazdıktan
 sonra** yanıt verir. Her hat için kapıyı açma yetkisi tek bir yoldadır: ya okuyucunun aldığı olumlu yanıt kapıyı açar,
 ya da hatta tanımlı ayrı **kapı komutu** (röle denetleyicisi vb.).

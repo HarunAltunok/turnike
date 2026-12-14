@@ -131,6 +131,16 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
   çevrimiçi işareti, konu/firma doğrulaması, geliştirme için Mosquitto. HTTPS asıl kaynak. Ayrıntı: MQTT.md.
   Bu iş sırasında bulunan hata düzeltildi: her eşitlemedeki olağan yetki teyidi de "değişti" bildirimi üretiyordu;
   MQTT ile birleşince kutular sonsuz eşitleme döngüsüne girerdi. Artık yalnız gerçek yetki değişikliği bildirilir.
+- **Edge içine gömülü MQTT aracısı (ESP32 kapı kartları için, Harun'un kararı)**: ayrı Mosquitto yok. Hat anahtarıyla
+  kimlik, yalnız kendi hattının konuları, kalıcı oturum yok. Açma kararı QoS 0, saklanmaz, MQTT 5 ömrü + payload'da
+  `grantId` ve `expiresAt` (varsayılan 3 sn); cihaz süresi geçmiş veya tekrar eden izni uygulamaz. Teyit
+  (`applied/expired/rejected/duplicate`) gelmezse sonuç "bilinmiyor", uygulanmadıysa izin geri alınır. Geçişler QoS 1,
+  tekrar gönderilebilir, `sensorEventId` ile tek sayılır, diske yazılmadan PUBACK yok. Son vasiyetle çevrimdışı işareti.
+  HTTP ve MQTT yolları ortak hat hız sınırını kullanır. Sanal ESP32: `turnike-tool device simulate`. Panel hat
+  tablosunda cihaz bağlantısı ve komut teyitleri. Ayrıntı: MQTT.md.
+- **Bulut → Edge canlı kanalı SignalR'a taşındı** (`/hubs/edge`, Harun'un tablosu: Cloud ↔ Edge HTTPS + SignalR).
+  Yalnız kutu kimliği bağlanır, yalnız kendi firmasının etkinliği. Bulut tarafı MQTT köprüsü isteğe bağlı ikinci yol
+  olarak kaldı, varsayılan kapalı.
 - **Küçük düzeltmeler**: geliştirme ayarlarındaki ilk yönetici parolası kendi parola kuralına takılıp bulutu
   başlatmıyordu; karar olayında `reason` yoksa veri kabulü 500 veriyordu (artık "Unspecified").
 
@@ -152,6 +162,10 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 9. **MQTT telemetrisi bulutta bellekte**; kalıcı rapor verisi değildir. Birden çok bulut örneğinde her örnek kendi
    aboneliğinden görünüm kurar.
 10. **Basit okuyucu profilinde tekrar bastırma** gerçek ikinci okutmayı da yutabilir (pencere 1,5 sn); bilinen sınırlama.
+11. **MQTT cihazında karar ve açma aynı mesajdır** (`decision`, `open=true` + `grantId`). ESP32 hem okuyucu hem röle
+    denetleyicisi olduğu için ayrı komut konusu gerekmedi.
+12. **Cihaz saati**: `expiresAt` mutlak zamandır; cihaz saati senkron değilse `ttlMs` (alındığı andan itibaren) esas
+    alınmalı. ESP32 yazılımı ikisinden erken dolanı kullanmalı.
 
 ### Doğrulanmayanlar (Tur 2)
 
@@ -159,4 +173,6 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 - Gerçek bir kayıt firmasının sistemiyle uçtan uca deneme ve sağlayıcıya özgü alan eşleme.
 - İnternete açık bulutta webhook SSRF korumasının gerçek DNS ile davranışı (testler döngü adresiyle, koruma kapalı).
 - Gerçek okuyucu ve röle denetleyicisiyle HTTP adaptörü; gerçek Mosquitto ile TLS + ACL.
+- Gerçek ESP32 + Espressif MQTT istemcisiyle gömülü aracı; aracının TLS ucu; SignalR'ın gerçek ağda WebSocket + mTLS ile
+  çalışması (testler uzun yoklamayla).
 - Panelin mobil/tablet görünümü ve ekran okuyucu erişilebilirliği ayrıca denenmedi.
