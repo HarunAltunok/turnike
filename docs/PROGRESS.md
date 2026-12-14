@@ -151,6 +151,11 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
   hataları, webhook kayıtları silinir; olay gövdelerinde yalnız hat/zaman/sonuç kalır; kapanış raporu silmeden önce
   saklanır ve aynen döner. Silinen etkinliğe veri girmez, kutuya liste verilmez. Kutu tarafı için
   `turnike-tool edge wipe` (gönderilmemiş veri varsa reddeder). Ayrıntı: RETENTION.md.
+- **İmzalı QR profili (Master 12.3, 12.4)**: ES256 JWS, sabit algoritma, önceden dağıtılan açık anahtarlar, veren
+  kapsamı, kod kimliğiyle tek kod iptali, iki adımlı anahtar değişimi, acil anahtar iptali. Kutu listede olmayan imzalı
+  bileti internetsiz doğrular; bozuk imza liste aramasına düşmez, çıkış yine açık. Bulut anahtar yönetimi, kod üretimi,
+  panel bölümü, `turnike-tool qr keygen/sign`. Bulunan hata: aynı saniyede üretilen anahtar ve kod reddediliyordu
+  (anahtar başlangıcı saniye altı, `iat` saniye); karşılaştırma saniyeye indirildi. Ayrıntı: SIGNED-QR.md.
 - **Kararsız iki test sağlamlaştırıldı**: SignalR testi geç gelen haberleri beklemeden sayıyordu; saklama testi arka
   plan silme servisiyle yarışıyordu (testlerde otomatik silme kapalı).
 - **Küçük düzeltmeler**: geliştirme ayarlarındaki ilk yönetici parolası kendi parola kuralına takılıp bulutu
@@ -182,6 +187,11 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 13. **Sabit yasal saklama süresi varsayılmadı.** Master belgesi süreyi organizatörle belirlemeyi söylüyor; tarih
     girilmemiş etkinlik otomatik silinmez, panel bunu "canlıya geçiş koşulu" uyarısıyla gösterir.
 14. **Kutu silmesi dosya silmedir**, güvenli üzerine yazma değil; sahada disk şifreleme önerilir.
+
+15. **İmzalı QR anahtarları liste içinde dağıtılır** (ayrı kanal yok). Anahtar değişikliği firmanın bütün etkin
+    listelerine yeni sürüm yayımlar; "kutu anahtarı aldı mı" sorusunun cevabı "o liste sürümünü uyguladı mı"dır.
+16. **Bağımsız üreticinin bileti buluttaki bilet tablosuna girmez**, yalnız `signed_ticket_seen` olayı olarak
+    kaydedilir. Kayıt firmasına iletilmesi gerekirse webhook olarak eklenecek.
 
 ### Doğrulanmayanlar (Tur 2)
 

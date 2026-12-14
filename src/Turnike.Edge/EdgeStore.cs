@@ -59,7 +59,14 @@ public sealed record LoadedState(
     Dictionary<string, TicketState> States,
     Dictionary<string, GrantRow> OpenGrants,
     Dictionary<(string Outcome, string Reason), int> DecisionCounts,
-    Dictionary<string, int> AnonymousPassages);
+    Dictionary<string, int> AnonymousPassages)
+{
+    /// <summary>Son listeyle gelen imzalı QR açık anahtarları.</summary>
+    public List<Turnike.Core.Security.SigningKeyDto> SigningKeys { get; init; } = [];
+
+    /// <summary>Son listeyle gelen iptal edilmiş imzalı kod kimlikleri.</summary>
+    public List<string> RevokedCodeIds { get; init; } = [];
+}
 
 /// <summary>Testlerde disk hatası taklidi için kanca.</summary>
 public sealed class StorageFaultInjector
@@ -393,7 +400,11 @@ public sealed class EdgeStore : IDisposable
             meta.GetValueOrDefault("list_digest"),
             meta.TryGetValue("policy", out var p) ? Json.Deserialize<PolicyDto>(p) : null,
             meta.TryGetValue("last_trusted_ms", out var t) ? DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(t, CultureInfo.InvariantCulture)) : null,
-            tickets, states, grants, counts, anonymous);
+            tickets, states, grants, counts, anonymous)
+        {
+            SigningKeys = meta.TryGetValue("signing_keys", out var sk) ? Json.Deserialize<List<Turnike.Core.Security.SigningKeyDto>>(sk) : [],
+            RevokedCodeIds = meta.TryGetValue("revoked_code_ids", out var rc) ? Json.Deserialize<List<string>>(rc) : [],
+        };
     }
 
     public void BindExhibition(string exhibitionId)

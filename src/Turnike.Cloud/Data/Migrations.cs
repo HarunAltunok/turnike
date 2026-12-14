@@ -14,7 +14,7 @@ public static class Migrations
         "exhibitions", "tickets", "list_versions", "imports", "events", "event_conflicts", "edge_streams",
         "decisions", "ticket_state_view", "audit_log", "exhibition_authority", "authority_log", "review_items",
         "integration_requests", "accept_counters", "edge_list_status", "webhook_endpoints", "webhook_deliveries",
-        "edge_health", "alarms", "exhibition_purges",
+        "edge_health", "alarms", "exhibition_purges", "signing_keys", "signed_codes",
     ];
 
     private static readonly (int Version, string Name, string Sql)[] All =
@@ -361,6 +361,41 @@ public static class Migrations
                 approved_by text,
                 counts jsonb NOT NULL,
                 report jsonb NOT NULL);
+            """),
+        (6, "signed-qr", """
+            -- İmzalı QR profili (Master 12.4). Özel anahtar yalnız bulutun ürettiği anahtarda, şifreli; bağımsız üreticinin
+            -- yalnız açık anahtarı kaydedilir. is_signing: bulutun yeni kod ürettiği tek anahtar (firma başına).
+            CREATE TABLE signing_keys(
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                kid text PRIMARY KEY,
+                issuer text NOT NULL,
+                public_key text NOT NULL,
+                private_key text,
+                status text NOT NULL CHECK (status IN ('active','retired','revoked')),
+                is_signing boolean NOT NULL DEFAULT false,
+                gate_groups text[] NOT NULL DEFAULT '{}',
+                days text[] NOT NULL DEFAULT '{}',
+                not_before timestamptz,
+                not_after timestamptz,
+                note text,
+                created_at timestamptz NOT NULL,
+                created_by text,
+                changed_at timestamptz,
+                changed_by text,
+                CHECK (NOT is_signing OR (status = 'active' AND private_key IS NOT NULL)));
+            CREATE UNIQUE INDEX ux_signing_keys_signing ON signing_keys(tenant_id) WHERE is_signing;
+            CREATE TABLE signed_codes(
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                code_id text PRIMARY KEY,
+                exhibition_id text NOT NULL,
+                ticket_id text NOT NULL,
+                kid text NOT NULL REFERENCES signing_keys(kid),
+                issued_at timestamptz NOT NULL,
+                issued_by text,
+                expires_at timestamptz NOT NULL,
+                revoked_at timestamptz,
+                revoked_by text);
+            CREATE INDEX ix_signed_codes_ticket ON signed_codes(exhibition_id, ticket_id);
             """),
     ];
 

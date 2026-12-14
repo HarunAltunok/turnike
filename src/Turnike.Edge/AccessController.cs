@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
 using Turnike.Core;
+using Turnike.Core.Security;
 
 namespace Turnike.Edge;
 
@@ -93,6 +94,9 @@ public sealed class AccessController
     private bool _gapUnresolved;
     private string? _takeoverFrom;
     private DateTimeOffset? _takeoverAt;
+    private List<SigningKeyDto> _listKeys = [];
+    private HashSet<string> _revokedCodeIds = new(StringComparer.Ordinal);
+    private SignedQr.Verifier _verifier;
 
     public AccessController(IOptions<EdgeOptions> options, EdgeStore store, TimeProvider time, ILogger<AccessController> log)
     {
@@ -109,6 +113,30 @@ public sealed class AccessController
         _laneOptions = _options.Lanes.ToDictionary(l => l.LaneId, StringComparer.Ordinal);
         _lanes = _options.Lanes.ToDictionary(l => l.LaneId, l => l.ToLane(), StringComparer.Ordinal);
         Metrics = new LatencyRecorder();
+        _verifier = BuildVerifier([]);
+    }
+
+    /// <summary>Yapılandırmadaki sabit anahtarlar + listeyle gelenler. Aynı kid iptal edilmişse iptal kazanır.</summary>
+    private SignedQr.Verifier BuildVerifier(IEnumerable<SigningKeyDto> listKeys) => new(
+        _options.SignedQr.Keys.Select(k => k.ToDto()).Concat(listKeys),
+        _options.SignedQr.Audience,
+        TimeSpan.FromSeconds(Math.Max(0, _options.SignedQr.MaxClockSkewSeconds)));
+
+    /// <summary>Kutunun bildiği imzalı QR anahtarları (durum ekranı için; özel anahtar yok).</summary>
+    public IReadOnlyCollection<SigningKeyDto> SigningKeys
+    {
+        get
+        {
+            _gate.Wait();
+            try
+            {
+                return _verifier.Keys;
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
     }
 
     public LatencyRecorder Metrics { get; }
@@ -187,8 +215,17 @@ public sealed class AccessController
             foreach (var t in loaded.Tickets)
             {
                 _byId[t.TicketId] = t;
-                _byCode[t.Code] = t;
+                if (t.Source != TicketSource.Signed)
+                {
+                    // İmzalı biletin saklanan "kodu" yer tutucudur; ham değerle aranırsa sahte QR'la giriş olurdu.
+                    _byCode[t.Code] = t;
+                }
             }
+
+            _listKeys = loaded.SigningKeys;
+            _revokedCodeIds = loaded.RevokedCodeIds.ToHashSet(StringComparer.Ordinal);
+            _verifier.Dispose();
+            _verifier = BuildVerifier(_listKeys);
 
             _states = loaded.States;
             foreach (var g in loaded.OpenGrants.Values)
@@ -292,13 +329,13 @@ public sealed class AccessController
             return stored with { Open = reopen, Replayed = true };
         }
 
-        var ticket = _byCode.GetValueOrDefault(code);
+        var (ticket, credentialError, signedNew, signed) = Resolve(code, now);
         var before = ticket is null ? TicketState.Initial : _states.GetValueOrDefault(ticket.TicketId, TicketState.Initial);
         var policy = _policy ?? FallbackPolicy();
         var grantId = NewId();
         var attemptId = NewId();
         var decision = DecisionEngine.Evaluate(new ScanInput(ticket, lane, policy, before, now, grantId, Ready, _clockTrusted,
-            Authoritative: _fence is null, TakeoverGapUnresolved: _gapUnresolved));
+            Authoritative: _fence is null, TakeoverGapUnresolved: _gapUnresolved, CredentialError: credentialError));
 
         // Süre bütçesi: kalıcı yazmadan önce aşılmışsa izin üretme.
         var deadline = TimeSpan.FromMilliseconds(budgetMs);
@@ -325,10 +362,27 @@ public sealed class AccessController
             : null;
 
         var stateChanged = ticket is not null && decision.NewState is not null && decision.NewState != before;
+        var storeSigned = signedNew is not null && stateChanged;
         try
         {
             _store.Write(b =>
             {
+                if (storeSigned)
+                {
+                    // Listede olmayan imzalı bilet, durumu ilk kez değişirken kalıcı olur (izin vermeden önce, Master 9.1).
+                    b.Ticket(signedNew!, _listVersion);
+                    b.Outbox(Event(EventTypes.SignedTicketSeen, now, new
+                    {
+                        ticketId = signedNew!.TicketId,
+                        codeId = signed!.Claims!.CodeId,
+                        kid = signed.Key!.Kid,
+                        issuer = signed.Claims.Issuer,
+                        validDays = signed.Claims.Days,
+                        gateGroups = signed.Claims.Groups,
+                        expiresAt = DateTimeOffset.FromUnixTimeSeconds(signed.Claims.Expires),
+                    }));
+                }
+
                 b.Attempt(new AttemptRow(lane.LaneId, requestId, attemptId, codeHash, decision.Outcome.ToString(),
                     decision.Reason.ToString(), Json.Serialize(response), now));
                 if (stateChanged)
@@ -357,7 +411,7 @@ public sealed class AccessController
                     b.Grant(newGrant);
                 }
 
-                b.Outbox(DecisionEvent(now, attemptId, requestId, lane, ticket, codeHash, decision));
+                b.Outbox(DecisionEvent(now, attemptId, requestId, lane, ticket, codeHash, decision, signed));
                 b.Meta("last_trusted_ms", now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
             });
         }
@@ -367,6 +421,11 @@ public sealed class AccessController
         }
 
         // Kalıcı işlem başarılı: belleği güncelle.
+        if (storeSigned)
+        {
+            _byId[signedNew!.TicketId] = signedNew;
+        }
+
         if (stateChanged)
         {
             _states[ticket!.TicketId] = decision.NewState!;
@@ -960,11 +1019,16 @@ public sealed class AccessController
             }
 
             var snapshotIds = validated.Select(t => t.TicketId).ToHashSet(StringComparer.Ordinal);
-            var missingKept = _byId.Values.Count(t => t.Source != TicketSource.Kiosk && !snapshotIds.Contains(t.TicketId));
+            var missingKept = _byId.Values.Count(t => t.Source is not (TicketSource.Kiosk or TicketSource.Signed) && !snapshotIds.Contains(t.TicketId));
 
             var nextByCode = new Dictionary<string, Ticket>(nextById.Count, StringComparer.Ordinal);
             foreach (var t in nextById.Values)
             {
+                if (t.Source == TicketSource.Signed)
+                {
+                    continue;
+                }
+
                 if (!nextByCode.TryAdd(t.Code, t))
                 {
                     return new ActivationResult(ActivationStatus.Rejected, snapshot.Version, 0, 0, 0, 0,
@@ -980,6 +1044,16 @@ public sealed class AccessController
                 b.Meta("list_version", snapshot.Version.ToString(CultureInfo.InvariantCulture));
                 b.Meta("list_digest", snapshot.Digest);
                 b.Meta("policy", policyJson);
+                if (snapshot.SigningKeys is not null)
+                {
+                    b.Meta("signing_keys", Json.Serialize(snapshot.SigningKeys));
+                }
+
+                if (snapshot.RevokedCodeIds is not null)
+                {
+                    b.Meta("revoked_code_ids", Json.Serialize(snapshot.RevokedCodeIds));
+                }
+
                 b.Outbox(Event(EventTypes.ListActivated, now, new
                 {
                     version = snapshot.Version,
@@ -998,6 +1072,19 @@ public sealed class AccessController
             _policy = snapshot.Policy.ToPolicy(_options.ExhibitionId);
             _listVersion = snapshot.Version;
             _listDigest = snapshot.Digest;
+            // Yerel dosyadan gelen listede anahtar alanı yoktur (null): buluttan gelmiş anahtarlar korunur.
+            if (snapshot.SigningKeys is not null)
+            {
+                _listKeys = [.. snapshot.SigningKeys];
+                _verifier.Dispose();
+                _verifier = BuildVerifier(_listKeys);
+            }
+
+            if (snapshot.RevokedCodeIds is not null)
+            {
+                _revokedCodeIds = snapshot.RevokedCodeIds.ToHashSet(StringComparer.Ordinal);
+            }
+
             _log.LogInformation("Liste {Version} etkin: +{Added} ~{Updated} ={Unchanged}, listede olmayan {Missing} bilet korundu",
                 snapshot.Version, added, updated, unchanged, missingKept);
             return new ActivationResult(ActivationStatus.Activated, snapshot.Version, added, updated, unchanged, missingKept, null);
@@ -1020,7 +1107,7 @@ public sealed class AccessController
             return ([], "Liste başka bir firma veya etkinliğe ait.");
         }
 
-        var digest = ListDigest.Compute(s.ExhibitionId, s.Version, s.Policy, s.Tickets);
+        var digest = ListDigest.Compute(s);
         if (!string.Equals(digest, s.Digest, StringComparison.Ordinal))
         {
             return ([], "İçerik özeti tutmuyor; liste bozuk veya yarım.");
@@ -1029,6 +1116,12 @@ public sealed class AccessController
         try
         {
             _ = s.Policy.ToPolicy(s.ExhibitionId);
+            if (s.SigningKeys is { } keys)
+            {
+                // Bozuk anahtar çalışan listeyi değiştirmez.
+                using var probe = new SignedQr.Verifier(keys);
+            }
+
             var tickets = s.Tickets.Select(t => t.ToTicket()).ToList();
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var codes = new HashSet<string>(StringComparer.Ordinal);
@@ -1047,7 +1140,7 @@ public sealed class AccessController
 
             return (tickets, null);
         }
-        catch (Exception e) when (e is FormatException or ArgumentException or TimeZoneNotFoundException or InvalidTimeZoneException)
+        catch (Exception e) when (e is FormatException or ArgumentException or TimeZoneNotFoundException or InvalidTimeZoneException or CryptographicException)
         {
             return ([], $"Liste alanı çözümlenemedi: {e.Message}");
         }
@@ -1302,9 +1395,78 @@ public sealed class AccessController
     private OutboxEvent Event(string type, DateTimeOffset at, object payload) =>
         new(Guid.NewGuid().ToString(), type, at, Json.Serialize(payload));
 
-    private OutboxEvent DecisionEvent(DateTimeOffset now, string attemptId, string requestId, Lane lane, Ticket? ticket,
-        string codeHash, Decision d) => Event(EventTypes.Decision, now, new
+    /// <summary>
+    /// Okunan değerden bileti bulur. İmzalı profile ait kod liste aramasına hiç düşmez (Master 12.4); imza geçerliyse
+    /// bilet kimliğiyle listedeki bilet, yoksa imzadaki haklarla yeni bilet kullanılır. Listedeki bilette iptal ve
+    /// durum listeden gelir, haklar iki kaynağın kesişimidir.
+    /// </summary>
+    private (Ticket? Ticket, Reason? Error, Ticket? SignedNew, SignedQrResult? Signed) Resolve(string code, DateTimeOffset now)
+    {
+        var sq = _verifier.Verify(code, _options.TenantId, _options.ExhibitionId, now);
+        switch (sq.Status)
         {
+            case SignedQrStatus.NotSigned:
+                return (_byCode.GetValueOrDefault(code), null, null, null);
+            case SignedQrStatus.Invalid:
+                _log.LogWarning("İmzalı QR reddedildi: {Error} (anahtar {Kid})", sq.Error, sq.Key?.Kid);
+                return (null, Reason.SignatureInvalid, null, sq);
+            case SignedQrStatus.OutsideValidity:
+                return (_byId.GetValueOrDefault(sq.Claims!.TicketId), Reason.OutsideValidity, null, sq);
+        }
+
+        var c = sq.Claims!;
+        var known = _byId.GetValueOrDefault(c.TicketId);
+        if (_revokedCodeIds.Contains(c.CodeId))
+        {
+            // Yeniden basımda eski kod: bilet geçerli olabilir ama bu kod değil.
+            return (known, Reason.Revoked, null, sq);
+        }
+
+        var days = c.Days.Select(d => DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture)).ToHashSet();
+        var groups = c.Groups.ToHashSet(StringComparer.Ordinal);
+        if (known is null)
+        {
+            var created = new Ticket(c.TicketId, "signed:" + c.CodeId, TicketStatus.Active, days, groups, TicketSource.Signed);
+            return (created, null, created, sq);
+        }
+
+        if (known.Source == TicketSource.Signed)
+        {
+            // Daha önce görülmüş imzalı bilet: bu kodun hakları geçerli (kod yeniden basılmış olabilir).
+            return (known with { ValidDays = days, GateGroups = groups }, null, null, sq);
+        }
+
+        return (known with { ValidDays = Intersect(known.ValidDays, days, DateOnly.MinValue), GateGroups = Intersect(known.GateGroups, groups, "\u0000none") }, null, null, sq);
+    }
+
+    /// <summary>Boş küme "hepsi" demektir; kesişim bu anlamı korur. Kesişim boşalırsa hiçbir hat/güne uymayan
+    /// tek değerli küme döner (ör. imza yalnız 2. gün, liste yalnız 1. gün diyorsa hiçbir gün geçmez).</summary>
+    private static IReadOnlySet<T> Intersect<T>(IReadOnlySet<T> a, IReadOnlySet<T> b, T none)
+    {
+        if (a.Count == 0)
+        {
+            return b;
+        }
+
+        if (b.Count == 0)
+        {
+            return a;
+        }
+
+        var r = a.Where(b.Contains).ToHashSet();
+        return r.Count > 0 ? r : new HashSet<T> { none };
+    }
+
+    private OutboxEvent DecisionEvent(DateTimeOffset now, string attemptId, string requestId, Lane lane, Ticket? ticket,
+        string codeHash, Decision d, SignedQrResult? signed = null) => Event(EventTypes.Decision, now, new
+        {
+            signed = signed is null ? null : new
+            {
+                status = signed.Status.ToString(),
+                error = signed.Error,
+                kid = signed.Key?.Kid,
+                codeId = signed.Claims?.CodeId,
+            },
             attemptId,
             requestId,
             laneId = lane.LaneId,

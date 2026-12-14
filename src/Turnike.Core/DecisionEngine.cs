@@ -11,7 +11,8 @@ public sealed record ScanInput(
     bool EdgeReady = true,
     bool ClockTrusted = true,
     bool Authoritative = true,
-    bool TakeoverGapUnresolved = false);
+    bool TakeoverGapUnresolved = false,
+    Reason? CredentialError = null);
 
 /// <summary>
 /// Saf karar motoru (Master 9.1–9.3). Aynı girdi her zaman aynı kararı üretir.
@@ -130,6 +131,12 @@ public static class DecisionEngine
             return Reject(Outcome.Deny, Reason.NotReady);
         }
 
+        if (input.CredentialError is { } credentialError)
+        {
+            // İmzalı kod doğrulanamadı veya süresi dışında: liste araması yapılmadan reddedilir.
+            return Reject(Outcome.Deny, credentialError);
+        }
+
         var ticket = input.Ticket;
         if (ticket is null)
         {
@@ -217,10 +224,19 @@ public static class DecisionEngine
             warnings.Add(Reason.NotAuthoritative);
         }
 
+        if (input.CredentialError is { } credentialError)
+        {
+            warnings.Add(credentialError);
+        }
+
         var ticket = input.Ticket;
         if (ticket is null)
         {
-            warnings.Add(Reason.UnknownCredential);
+            if (input.CredentialError is null)
+            {
+                warnings.Add(Reason.UnknownCredential);
+            }
+
             return new Decision(Outcome.Allow, Reason.Allowed, warnings, null, null);
         }
 

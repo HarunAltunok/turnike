@@ -81,4 +81,27 @@ public sealed class ToolTests : IDisposable
         File.WriteAllBytes(backup, bytes);
         Assert.Equal(1, (await Run("", "backup", "verify", backup, "--key", key)).Code);
     }
+
+    [Fact]
+    public async Task Qr_keygen_and_sign_produce_a_code_the_edge_verifier_accepts()
+    {
+        var dir = Path.Combine(_dir, "qr");
+        var gen = await Run("", "qr", "keygen", "--out", dir);
+        Assert.Equal(0, gen.Code);
+        Assert.Equal(1, (await Run("", "qr", "keygen", "--out", dir)).Code); // mevcut anahtar ezilmez
+        var pub = gen.Out.Split('\n').Single(l => l.StartsWith("publicKey: ", StringComparison.Ordinal))["publicKey: ".Length..].Trim();
+        var kid = gen.Out.Split('\n').Single(l => l.StartsWith("kid: ", StringComparison.Ordinal))["kid: ".Length..].Trim();
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(dir, "qr-signing.key")));
+        }
+
+        var signed = await Run("", "qr", "sign", "--key", Path.Combine(dir, "qr-signing.key"), "--issuer", "kiosk-7", "--tenant", "tenant-a",
+            "--exhibition", "expo-1", "--ticket", "K-1", "--group", "main", "--day", "2026-12-15");
+        Assert.Equal(0, signed.Code);
+        using var v = new SignedQr.Verifier([new SigningKeyDto(kid, "kiosk-7", pub, SigningKeyDto.Statuses.Active, null, null, ["main"], [])]);
+        var r = v.Verify(signed.Out.Trim(), "tenant-a", "expo-1", DateTimeOffset.UtcNow);
+        Assert.Equal(SignedQrStatus.Valid, r.Status);
+        Assert.Equal(("K-1", "2026-12-15"), (r.Claims!.TicketId, r.Claims.Days.Single()));
+    }
 }

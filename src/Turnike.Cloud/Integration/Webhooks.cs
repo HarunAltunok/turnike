@@ -85,7 +85,13 @@ public sealed class WebhookSecretProtector
         }
     }
 
-    public string Protect(string secret)
+    public string Protect(string secret) => Protect(secret, "turnike-webhook-v1");
+
+    public string Unprotect(string stored) => Unprotect(stored, "turnike-webhook-v1");
+
+    /// <param name="purpose">Ek doğrulama verisi: bir amaç için şifrelenen değer başka amaçla çözülemez
+    /// (webhook sırrı imza anahtarı yerine konamaz).</param>
+    public string Protect(string secret, string purpose)
     {
         if (_key is null)
         {
@@ -98,13 +104,13 @@ public sealed class WebhookSecretProtector
         var tag = new byte[16];
         using (var gcm = new AesGcm(_key, 16))
         {
-            gcm.Encrypt(nonce, plain, cipher, tag, "turnike-webhook-v1"u8);
+            gcm.Encrypt(nonce, plain, cipher, tag, Encoding.UTF8.GetBytes(purpose));
         }
 
         return "v1:" + Convert.ToBase64String([.. nonce, .. cipher, .. tag]);
     }
 
-    public string Unprotect(string stored)
+    public string Unprotect(string stored, string purpose)
     {
         if (stored.StartsWith("plain:", StringComparison.Ordinal))
         {
@@ -123,7 +129,7 @@ public sealed class WebhookSecretProtector
         var tag = data.AsSpan(data.Length - 16);
         var plain = new byte[cipher.Length];
         using var gcm = new AesGcm(_key, 16);
-        gcm.Decrypt(nonce, cipher, tag, plain, "turnike-webhook-v1"u8);
+        gcm.Decrypt(nonce, cipher, tag, plain, Encoding.UTF8.GetBytes(purpose));
         return Encoding.UTF8.GetString(plain);
     }
 }

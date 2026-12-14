@@ -121,6 +121,7 @@ public sealed class Retention(CloudDb db, ReportStore reports, TimeProvider time
 
         await Run("ticketsDeleted", "DELETE FROM tickets WHERE exhibition_id=$1");
         await Run("ticketStatesDeleted", "DELETE FROM ticket_state_view WHERE exhibition_id=$1");
+        await Run("signedCodesDeleted", "DELETE FROM signed_codes WHERE exhibition_id=$1");
         await Run("listSnapshotsCleared", "UPDATE list_versions SET snapshot='' WHERE exhibition_id=$1");
         await Run("importsCleared", "UPDATE imports SET result='{\"purged\":true}' WHERE exhibition_id=$1");
         await Run("decisionsUnlinked", "UPDATE decisions SET ticket_id=NULL WHERE exhibition_id=$1 AND ticket_id IS NOT NULL");
