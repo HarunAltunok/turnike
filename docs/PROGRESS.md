@@ -141,6 +141,11 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 - **Bulut → Edge canlı kanalı SignalR'a taşındı** (`/hubs/edge`, Harun'un tablosu: Cloud ↔ Edge HTTPS + SignalR).
   Yalnız kutu kimliği bağlanır, yalnız kendi firmasının etkinliği. Bulut tarafı MQTT köprüsü isteğe bağlı ikinci yol
   olarak kaldı, varsayılan kapalı.
+- **İzleme ve alarm (Master 14.2)**: kutudan 10 sn'de bir HTTPS sağlık sinyali, bulutta 13 alarm kuralı (kutu
+  sessiz, hazır değil, depolama, saat, eşitleme gecikmesi, eski liste, disk, yedek, yanıt süresi, kapı kartı kopuk,
+  kapı komutu sorunu, sensör şüpheli, kutu yok), alarm kaydı (ilk görülme, yer, sorumlu, aksiyon, kapanış), imzalı
+  webhook, panelde Alarmlar sekmesi ve kutu sağlık tablosu. Gerçek bulut + kutuyla denendi: kutu kapatılınca 30 sn
+  sonra kritik alarm açıldı, panelden üstlenildi, kutu açılınca kendiliğinden kapandı. Ayrıntı: MONITORING.md.
 - **Küçük düzeltmeler**: geliştirme ayarlarındaki ilk yönetici parolası kendi parola kuralına takılıp bulutu
   başlatmıyordu; karar olayında `reason` yoksa veri kabulü 500 veriyordu (artık "Unspecified").
 

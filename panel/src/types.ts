@@ -184,3 +184,18 @@ export type WebhookDelivery = {
   attempts: number; nextAttemptAt: string; lastAttemptAt: string | null; lastStatusCode: number | null; lastError: string | null;
   createdAt: string; deliveredAt: string | null;
 };
+
+export type Alarm = {
+  alarmId: number; kind: string; severity: "critical" | "warning"; exhibitionId: string | null; edgeId: string | null; laneId: string | null;
+  message: string; firstSeen: string; lastSeen: string; clearedAt: string | null; acknowledgedAt: string | null;
+  acknowledgedBy: string | null; note: string | null;
+};
+
+export type EdgeHealth = {
+  edgeId: string; exhibitionId: string; receivedAt: string; ageSeconds: number;
+  heartbeat: {
+    version: string; ready: boolean; notReady: string[]; clockTrusted: boolean; storageHealthy: boolean; epoch: number; fenced: boolean;
+    listVersion: number; outboxPending: number; oldestPendingAt: string | null; backupEnabled: boolean; lastBackupAt: string | null;
+    diskFreeBytes: number | null; latencyP95Ms: number;
+  };
+};

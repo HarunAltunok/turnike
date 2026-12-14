@@ -155,6 +155,9 @@ public sealed class CloudOptions
     /// periyodik eşitleme çalışır (sonuç aynı, yalnız gecikme <see cref="IntervalMs"/> kadar).
     /// </summary>
     public bool Live { get; set; } = true;
+
+    /// <summary>Buluta sağlık sinyali aralığı (sn). 0 kapatır. Bulut üç ardışık kayıpta alarm üretir (Master 14.2).</summary>
+    public int HeartbeatSeconds { get; set; } = 10;
 }
 
 public sealed class PolicyOptions

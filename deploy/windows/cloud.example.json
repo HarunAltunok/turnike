@@ -41,6 +41,17 @@
       "UseTls": true,
       "Username": "turnike-cloud",
       "PasswordFile": "C:\\ProgramData\\Turnike\\mqtt.pass"
+    },
+    "Monitoring": {
+      "Enabled": true,
+      "HeartbeatSeconds": 10,
+      "MissedHeartbeats": 3,
+      "MaxClockSkewSeconds": 5,
+      "BacklogMinutes": 5,
+      "StaleListMinutes": 3,
+      "MinDiskFreeMb": 1024,
+      "LatencyP95WarnMs": 50,
+      "SensorMissThreshold": 5
     }
   }
 }

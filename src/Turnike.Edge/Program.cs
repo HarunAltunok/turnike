@@ -51,6 +51,8 @@ builder.Services.AddSingleton(sp => new EdgeStore(
 builder.Services.AddSingleton<AccessController>();
 builder.Services.AddSingleton<CloudSync>();
 builder.Services.AddHostedService<CloudSyncService>();
+builder.Services.AddSingleton<HeartbeatService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<HeartbeatService>());
 builder.Services.AddSingleton<CloudLiveService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CloudLiveService>());
 builder.Services.AddHostedService<SweepService>();
@@ -213,7 +215,7 @@ admin.MapPost("/takeover/confirm-gap", (AccessController c, CancellationToken ct
 
 // ---- Durum ----
 var status = app.MapGet("/api/status", (AccessController c, CloudSync s, Turnike.Edge.Recovery.BackupManager b,
-    Turnike.Edge.Devices.DeviceHealth d, EdgeMqttService m, Turnike.Edge.Devices.DeviceBroker broker, CloudLiveService live) => c.Status() with { Sync = s.Status, Backup = b.Status, Devices = d.Snapshot(), Mqtt = m.Status, DeviceBroker = broker.Status, CloudLive = live.Status });
+    Turnike.Edge.Devices.DeviceHealth d, EdgeMqttService m, Turnike.Edge.Devices.DeviceBroker broker, CloudLiveService live, HeartbeatService hb) => c.Status() with { Sync = s.Status, Backup = b.Status, Devices = d.Snapshot(), Mqtt = m.Status, DeviceBroker = broker.Status, CloudLive = live.Status, Heartbeat = hb.Status });
 if (!edge.AllowAnonymousStatus)
 {
     status.RequireAuthorization(Roles.Viewer);
