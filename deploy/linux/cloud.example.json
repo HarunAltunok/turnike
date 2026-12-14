@@ -52,6 +52,10 @@
       "MinDiskFreeMb": 1024,
       "LatencyP95WarnMs": 50,
       "SensorMissThreshold": 5
+    },
+    "Retention": {
+      "AutoPurge": true,
+      "CheckMinutes": 60
     }
   }
 }

@@ -37,6 +37,9 @@ public sealed class CloudOptions
 
     /// <summary>Kutu sağlık sinyali ve alarm eşikleri (Master 14.2).</summary>
     public MonitoringOptions Monitoring { get; set; } = new();
+
+    /// <summary>KVKK saklama: süresi gelen etkinlik verisinin silinmesi (Master 12.5).</summary>
+    public RetentionOptions Retention { get; set; } = new();
 }
 
 public sealed class EdgeSeed

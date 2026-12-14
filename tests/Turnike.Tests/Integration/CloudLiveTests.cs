@@ -41,7 +41,8 @@ public sealed class CloudLiveTests : IAsyncLifetime
         // Arka plan eşitlemesi testte kapalı: liste yalnız canlı haberle tetiklenen eşitlemeyle gelebilir.
         await cloud.ImportAsync("expo-1", "ticket_ref;code\nR1;AAA\n");
         await Eventually(async () => (await edge.StatusAsync()).ListVersion == 1, "Edge listeyi almadı");
-        Assert.True((await edge.StatusAsync()).CloudLive!.Notifications >= 1);
+        // Bağlanınca tetiklenen ilk eşitleme listeyi haberden önce getirebilir; haber yine de gelmeli.
+        await Eventually(async () => (await edge.StatusAsync()).CloudLive!.Notifications >= 1, "Canlı haber gelmedi");
 
         // İptal de saniyeler içinde kapıya ulaşır.
         using var op = await cloud.AsUserAsync("operator", Turnike.Core.Security.Roles.Operator, CloudHost.TenantA);
@@ -52,8 +53,15 @@ public sealed class CloudLiveTests : IAsyncLifetime
         Assert.False((await new VirtualGate(dev, "G1").ScanAsync("AAA")).Open);
 
         // Başka firmanın değişikliği bu kutuya haber olarak gelmez.
-        await Task.Delay(800);
+        // Önceki değişikliklerin geç gelen haberleri bitene kadar sayaç durulsun (yük altında 800 ms yetmeyebiliyor).
         var before = (await edge.StatusAsync()).CloudLive!.Notifications;
+        for (var settled = 0; settled < 3;)
+        {
+            await Task.Delay(500);
+            var now = (await edge.StatusAsync()).CloudLive!.Notifications;
+            settled = now == before ? settled + 1 : 0;
+            before = now;
+        }
         await cloud.ImportAsync("expo-b", "ticket_ref;code\nX1;Z\n");
         await Task.Delay(1200);
         Assert.Equal(before, (await edge.StatusAsync()).CloudLive!.Notifications);

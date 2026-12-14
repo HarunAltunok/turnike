@@ -146,6 +146,13 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
   kapı komutu sorunu, sensör şüpheli, kutu yok), alarm kaydı (ilk görülme, yer, sorumlu, aksiyon, kapanış), imzalı
   webhook, panelde Alarmlar sekmesi ve kutu sağlık tablosu. Gerçek bulut + kutuyla denendi: kutu kapatılınca 30 sn
   sonra kritik alarm açıldı, panelden üstlenildi, kutu açılınca kendiliğinden kapandı. Ayrıntı: MONITORING.md.
+- **KVKK saklama ve silme (Master 12.5)**: etkinlik başına silme tarihi + onaylayan, tarih gelince otomatik silme
+  (etkinliğin saat dilimine göre), elle silmede etkinlik kimliğiyle teyit. Biletler, kod listeleri, içe aktarma
+  hataları, webhook kayıtları silinir; olay gövdelerinde yalnız hat/zaman/sonuç kalır; kapanış raporu silmeden önce
+  saklanır ve aynen döner. Silinen etkinliğe veri girmez, kutuya liste verilmez. Kutu tarafı için
+  `turnike-tool edge wipe` (gönderilmemiş veri varsa reddeder). Ayrıntı: RETENTION.md.
+- **Kararsız iki test sağlamlaştırıldı**: SignalR testi geç gelen haberleri beklemeden sayıyordu; saklama testi arka
+  plan silme servisiyle yarışıyordu (testlerde otomatik silme kapalı).
 - **Küçük düzeltmeler**: geliştirme ayarlarındaki ilk yönetici parolası kendi parola kuralına takılıp bulutu
   başlatmıyordu; karar olayında `reason` yoksa veri kabulü 500 veriyordu (artık "Unspecified").
 
@@ -171,6 +178,10 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
     denetleyicisi olduğu için ayrı komut konusu gerekmedi.
 12. **Cihaz saati**: `expiresAt` mutlak zamandır; cihaz saati senkron değilse `ttlMs` (alındığı andan itibaren) esas
     alınmalı. ESP32 yazılımı ikisinden erken dolanı kullanmalı.
+
+13. **Sabit yasal saklama süresi varsayılmadı.** Master belgesi süreyi organizatörle belirlemeyi söylüyor; tarih
+    girilmemiş etkinlik otomatik silinmez, panel bunu "canlıya geçiş koşulu" uyarısıyla gösterir.
+14. **Kutu silmesi dosya silmedir**, güvenli üzerine yazma değil; sahada disk şifreleme önerilir.
 
 ### Doğrulanmayanlar (Tur 2)
 

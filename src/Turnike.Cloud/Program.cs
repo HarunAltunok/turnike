@@ -58,6 +58,8 @@ builder.Services.AddSingleton<MqttBridge>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridge>());
 builder.Services.AddSingleton<LiveNotifier>();
 builder.Services.AddSingleton<MonitoringStore>();
+builder.Services.AddSingleton<Retention>();
+builder.Services.AddHostedService<RetentionService>();
 builder.Services.AddSingleton<AlarmMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlarmMonitor>());
 builder.Services.AddSignalR();
@@ -303,6 +305,37 @@ app.MapPost("/api/alarms/{alarmId:long}/ack", (long alarmId, AckAlarmRequest r, 
 app.MapGet("/api/edge-health", (string? tenantId, HttpContext http, MonitoringStore m, CancellationToken ct) =>
     Handle(() => m.HealthAsync(Caller.From(http.User).TenantFor(tenantId), ct))).RequireAuthorization(Policies.Viewer);
 
+// ---- KVKK saklama ve silme (Master 12.5) ----
+app.MapGet("/api/exhibitions/{exhibitionId}/retention", (string exhibitionId, HttpContext http, Retention rt, IdentityStore id, CancellationToken ct) =>
+    Handle(async () => await rt.ViewAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+app.MapPut("/api/exhibitions/{exhibitionId}/retention", (string exhibitionId, RetentionRequest r, HttpContext http, Retention rt, IdentityStore id,
+    CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    var v = await rt.SetAsync(tenant, exhibitionId, r, ct);
+    await id.AuditAsync(tenant, c.Actor, "retention_set", exhibitionId, $"{v.PurgeAfter} · onay: {v.ApprovedBy}", Ip(http), ct);
+    return v;
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/exhibitions/{exhibitionId}/purge", (string exhibitionId, PurgeRequest r, HttpContext http, Retention rt, IdentityStore id,
+    CancellationToken ct) => Handle(async () =>
+{
+    // Geri alınamaz: kimliği aynen yazarak onay.
+    if (r.Confirm != exhibitionId)
+    {
+        throw new CloudRequestException(400, "Onay için etkinlik kimliğini 'confirm' alanına aynen yazın.");
+    }
+
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    var v = await rt.PurgeAsync(tenant, exhibitionId, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "exhibition_purged", exhibitionId, v.Counts?.GetRawText(), Ip(http), ct);
+    return v;
+})).RequireAuthorization(Policies.TenantAdmin);
+
 app.MapGet("/api/audit", (string? tenantId, long? before, int? limit, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
 {
     var c = Caller.From(http.User);
@@ -478,9 +511,22 @@ app.MapPost("/api/edge/ingest", (IngestRequest r, HttpContext http, CloudStore s
 }).RequireAuthorization(Policies.Edge);
 
 // ---- Raporlar ve dışa aktarım (Master 14.1) ----
-app.MapGet("/api/exhibitions/{exhibitionId}/report", (string exhibitionId, HttpContext http, ReportStore rs, IdentityStore id, CancellationToken ct) =>
-    Handle(async () => await rs.ReportAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
-    .RequireAuthorization(Policies.Viewer);
+app.MapGet("/api/exhibitions/{exhibitionId}/report", async (string exhibitionId, HttpContext http, ReportStore rs, Retention rt, IdentityStore id,
+    CancellationToken ct) =>
+{
+    try
+    {
+        var tenant = await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct);
+        // Verisi silinmiş etkinlikte silme anında saklanan kapanış raporu döner.
+        return await rt.StoredReportAsync(tenant, exhibitionId, ct) is { } stored
+            ? Results.Text(stored, "application/json")
+            : Results.Json(await rs.ReportAsync(tenant, exhibitionId, ct), Json.Options);
+    }
+    catch (CloudRequestException e)
+    {
+        return Results.Json(new { error = e.Message }, statusCode: e.StatusCode);
+    }
+}).RequireAuthorization(Policies.Viewer);
 
 // Toplu dışa aktarım görevli (viewer) için kapalıdır; her indirme kim, ne zaman, hangi kapsam olarak kaydedilir.
 app.MapGet("/api/exhibitions/{exhibitionId}/exports/report.xlsx", async (string exhibitionId, HttpContext http, ReportStore rs, IdentityStore id,

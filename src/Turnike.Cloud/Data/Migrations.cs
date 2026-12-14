@@ -14,7 +14,7 @@ public static class Migrations
         "exhibitions", "tickets", "list_versions", "imports", "events", "event_conflicts", "edge_streams",
         "decisions", "ticket_state_view", "audit_log", "exhibition_authority", "authority_log", "review_items",
         "integration_requests", "accept_counters", "edge_list_status", "webhook_endpoints", "webhook_deliveries",
-        "edge_health", "alarms",
+        "edge_health", "alarms", "exhibition_purges",
     ];
 
     private static readonly (int Version, string Name, string Sql)[] All =
@@ -348,6 +348,19 @@ public static class Migrations
             CREATE UNIQUE INDEX ux_alarms_open ON alarms(tenant_id, kind, COALESCE(exhibition_id,''), COALESCE(edge_id,''), COALESCE(lane_id,''))
                 WHERE cleared_at IS NULL;
             CREATE INDEX ix_alarms_tenant_time ON alarms(tenant_id, first_seen DESC);
+            """),
+        (5, "retention-purge", """
+            -- KVKK veri yaşam döngüsü (Master 12.5): silme zamanı, onaylayan, tamamlanma kanıtı etkinlik kaydında.
+            ALTER TABLE exhibitions ADD COLUMN purge_after date, ADD COLUMN retention_approved_by text,
+                ADD COLUMN retention_note text, ADD COLUMN purged_at timestamptz, ADD COLUMN purged_by text;
+            CREATE TABLE exhibition_purges(
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                exhibition_id text PRIMARY KEY,
+                purged_at timestamptz NOT NULL,
+                purged_by text NOT NULL,
+                approved_by text,
+                counts jsonb NOT NULL,
+                report jsonb NOT NULL);
             """),
     ];
 
