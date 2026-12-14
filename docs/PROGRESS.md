@@ -160,6 +160,11 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
   ilerler) ve `shadow compare` (gölge kutusunun kayıtları ile eski sistem; işlem kimliği, yoksa hat + kod özeti +
   pencere, birden çok aday eşlenmez). Kapsam, uyum ve 19.2 hücreleri; ham QR rapora yazılmaz. Edge'de gölge hattı
   (`Shadow: true`): karar kaydedilir, açma, izin ve durum yok, komut tanımlanamaz. Ayrıntı: SHADOW-PILOT.md.
+- **Etkinlik kontrol listesi (Master 19.3, 19.4)**: canlı pilot öncesi (10 madde), açılıştan önce ve kapanış.
+  Durumu yetkili kişi işaretler (tamam için kanıt, kabul edilen risk için gerekçe zorunlu; gerekli madde "uygulanmaz"
+  olamaz). Karar sahibi, liste sürümü, yedek, saat/disk, kuyruk, alarm, belirsiz geçiş ve saklama için sistem kendi
+  verisinden kanıt gösterir ama durumu değiştirmez. Panelde "Kontrol listesi" sekmesi, indirilebilir tutanak,
+  her değişiklik denetim kaydında. Ayrıntı: CHECKLIST.md.
 - **Kararsız iki test sağlamlaştırıldı**: SignalR testi geç gelen haberleri beklemeden sayıyordu; saklama testi arka
   plan silme servisiyle yarışıyordu (testlerde otomatik silme kapalı).
 - **Küçük düzeltmeler**: geliştirme ayarlarındaki ilk yönetici parolası kendi parola kuralına takılıp bulutu
@@ -196,6 +201,8 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
     listelerine yeni sürüm yayımlar; "kutu anahtarı aldı mı" sorusunun cevabı "o liste sürümünü uyguladı mı"dır.
 16. **Bağımsız üreticinin bileti buluttaki bilet tablosuna girmez**, yalnız `signed_ticket_seen` olayı olarak
     kaydedilir. Kayıt firmasına iletilmesi gerekirse webhook olarak eklenecek.
+17. **Kontrol listesi maddeleri sabit katalogdur** (Master 19.3/19.4 tablosundan); firmaya özel madde eklenmez. Ek
+    ihtiyaç not alanına yazılır; sık tekrar ederse kataloğa alınır.
 
 ### Doğrulanmayanlar (Tur 2)
 
