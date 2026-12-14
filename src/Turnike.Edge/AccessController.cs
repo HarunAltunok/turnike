@@ -88,6 +88,11 @@ public sealed class AccessController
     private volatile bool _clockTrusted = true;
     private string? _startupError;
     private bool _initialized;
+    private int _epoch;
+    private FenceInfo? _fence;
+    private bool _gapUnresolved;
+    private string? _takeoverFrom;
+    private DateTimeOffset? _takeoverAt;
 
     public AccessController(IOptions<EdgeOptions> options, EdgeStore store, TimeProvider time, ILogger<AccessController> log)
     {
@@ -108,13 +113,24 @@ public sealed class AccessController
 
     public LatencyRecorder Metrics { get; }
 
-    public bool Ready => _initialized && _policy is not null && _storageHealthy && _startupError is null;
+    public bool Ready => _initialized && _policy is not null && _storageHealthy && _startupError is null && _fence is null;
 
     public bool ClockTrusted => _clockTrusted;
 
     public bool StorageHealthy => _storageHealthy;
 
     public long ListVersion => _listVersion;
+
+    /// <summary>Bu kutunun geçerli yetki dönemi (veritabanında saklanır).</summary>
+    public int Epoch => _epoch;
+
+    /// <summary>Bu veritabanı yedekten devralındıysa eski sahibi ("kutu:dönem").</summary>
+    public string? TakeoverFrom => _takeoverFrom;
+
+    public DateTimeOffset? TakeoverAt => _takeoverAt;
+
+    /// <summary>Kutu başka bir kutu tarafından devralındıysa nedeni; giriş kararı üretilmez.</summary>
+    public FenceInfo? Fence => _fence;
 
     // ---------------------------------------------------------------- Başlangıç
 
@@ -134,6 +150,26 @@ public sealed class AccessController
                 _startupError = $"SQLite quick_check: {check}";
                 _log.LogCritical("Veritabanı bütünlük kontrolü başarısız: {Check}", check);
                 return;
+            }
+
+            var identity = _store.BindIdentity(_options.EdgeId, _options.Epoch);
+            if (identity.EdgeId != _options.EdgeId)
+            {
+                // Başka kutunun veritabanı elle kopyalanmış: devralma aracı kullanılmadan karar verilmez (Master 15.3).
+                _startupError = $"Veritabanı '{identity.EdgeId}' kutusuna ait, bu kutu '{_options.EdgeId}'. Devralma için turnike-tool backup restore kullanın.";
+                _log.LogCritical("{Error}", _startupError);
+                return;
+            }
+
+            _epoch = identity.Epoch;
+            _fence = identity.Fence is null ? null : Json.Deserialize<FenceInfo>(identity.Fence);
+            _gapUnresolved = identity.GapUnresolved;
+            _takeoverFrom = identity.TakeoverFrom;
+            _takeoverAt = identity.TakeoverAt;
+            if (_fence is not null)
+            {
+                _log.LogCritical("Bu kutunun yetkisi {Holder} (dönem {Epoch}) tarafından devralınmış; girişte karar üretilmeyecek.",
+                    _fence.HolderEdgeId, _fence.HolderEpoch);
             }
 
             var loaded = _store.Load();
@@ -255,7 +291,8 @@ public sealed class AccessController
         var policy = _policy ?? FallbackPolicy();
         var grantId = NewId();
         var attemptId = NewId();
-        var decision = DecisionEngine.Evaluate(new ScanInput(ticket, lane, policy, before, now, grantId, Ready, _clockTrusted));
+        var decision = DecisionEngine.Evaluate(new ScanInput(ticket, lane, policy, before, now, grantId, Ready, _clockTrusted,
+            Authoritative: _fence is null, TakeoverGapUnresolved: _gapUnresolved));
 
         // Süre bütçesi: kalıcı yazmadan önce aşılmışsa izin üretme.
         var deadline = TimeSpan.FromMilliseconds(laneOpt.DeadlineMs);
@@ -978,7 +1015,70 @@ public sealed class AccessController
                 Metrics.Snapshot(),
                 [.. _recent.Reverse()],
                 _options.Lanes.Select(l => new LaneStatus(l.LaneId, l.GateGroup, l.Direction, l.Sensor, l.DeadlineMs)).ToList(),
-                _time.GetUtcNow());
+                _time.GetUtcNow())
+            {
+                Authority = new AuthorityStatus(_epoch, _fence, _takeoverFrom, _takeoverAt, _gapUnresolved),
+            };
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Buluttan öğrenilen yetki bilgisini uygular. Başka kutu yetkiliyse kutu kalıcı olarak çitlenir (yeniden
+    /// başlatmada da sürer); aynı kutuya daha yüksek dönem atandıysa o döneme geçilir ve çit kalkar.
+    /// </summary>
+    public async Task<string> ApplyAuthorityAsync(AuthorityDto authority, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (authority.HolderEdgeId == _options.EdgeId && authority.Epoch >= _epoch)
+            {
+                if (authority.Epoch > _epoch || _fence is not null)
+                {
+                    _store.AdoptEpoch(authority.Epoch);
+                    _log.LogWarning("Yetki dönemi {Old} → {New} (bulut ataması).", _epoch, authority.Epoch);
+                    _epoch = authority.Epoch;
+                    _fence = null;
+                    return AuthorityVerdicts.Adopt;
+                }
+
+                return AuthorityVerdicts.Holder;
+            }
+
+            if (authority.Verdict == AuthorityVerdicts.Superseded)
+            {
+                var fence = new FenceInfo(authority.HolderEdgeId, authority.Epoch, _time.GetUtcNow(), "cloud");
+                if (_fence is null || _fence.HolderEpoch != fence.HolderEpoch || _fence.HolderEdgeId != fence.HolderEdgeId)
+                {
+                    _store.SetMeta("fence", Json.Serialize(fence));
+                    _fence = fence;
+                    _log.LogCritical("Yetki {Holder} kutusuna geçti (dönem {Epoch}); bu kutu girişte karar üretmeyecek.",
+                        authority.HolderEdgeId, authority.Epoch);
+                }
+
+                return AuthorityVerdicts.Superseded;
+            }
+
+            return authority.Verdict;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Saha sorumlusu devralma boşluğunu inceledi; kesin tekrar engeli yeniden uygulanır.</summary>
+    public async Task ConfirmTakeoverGapAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            _store.SetMeta("gap_unresolved", null);
+            _gapUnresolved = false;
         }
         finally
         {
@@ -1020,6 +1120,11 @@ public sealed class AccessController
         if (!_storageHealthy)
         {
             reasons.Add("Depolama yazılamıyor");
+        }
+
+        if (_fence is not null)
+        {
+            reasons.Add($"Yetki {_fence.HolderEdgeId} kutusunda (dönem {_fence.HolderEpoch})");
         }
 
         return reasons;
@@ -1205,4 +1310,12 @@ public sealed record EdgeStatus(
     DateTimeOffset GeneratedAt)
 {
     public SyncStatus? Sync { get; init; }
+
+    public AuthorityStatus? Authority { get; init; }
+
+    public Recovery.BackupStatus? Backup { get; init; }
 }
+
+public sealed record FenceInfo(string HolderEdgeId, int HolderEpoch, DateTimeOffset At, string Source);
+
+public sealed record AuthorityStatus(int Epoch, FenceInfo? Fence, string? TakeoverFrom, DateTimeOffset? TakeoverAt, bool GapUnresolved);

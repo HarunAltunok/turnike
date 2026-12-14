@@ -146,3 +146,26 @@ public sealed record TicketStateDto(
     public static TicketStateDto From(TicketState s) => new(
         s.Presence, s.Evidence, s.Revision, s.VerifiedEntries, s.EstimatedEntries, s.VerifiedExits, s.EstimatedExits);
 }
+
+/// <summary>Edge'in buluta bildirdiği yetki dönemi.</summary>
+/// <param name="TakeoverFrom">Devralan kutuda "eskiKutu:dönem" (geri yüklenen yedeğin sahibi).</param>
+/// <param name="TakeoverAt">Devralmanın sahadaki zamanı; çevrimdışı devirde yetki bu andan itibaren yeni kutudadır.</param>
+public sealed record AuthorityClaim(int Epoch, string? TakeoverFrom = null, DateTimeOffset? TakeoverAt = null);
+
+/// <summary>
+/// Bulutun etkinlik için bildiği karar yetkisi (Master 2.2, 15.3). Dönem, etkinlik başına yalnız artan bir
+/// "çit" numarasıdır: daha yüksek dönemi bilinen başka kutu varsa düşük dönemli kutu giriş izni üretmez.
+/// </summary>
+public sealed record AuthorityDto(string ExhibitionId, string HolderEdgeId, int Epoch, DateTimeOffset Since, string Verdict);
+
+public static class AuthorityVerdicts
+{
+    /// <summary>Çağıran kutu yetkili; dönem aynı.</summary>
+    public const string Holder = "holder";
+
+    /// <summary>Çağıran kutu yetkili ama daha yüksek bir dönem atandı (planlı devir); kutu bu döneme geçer.</summary>
+    public const string Adopt = "adopt";
+
+    /// <summary>Başka kutu daha yüksek veya aynı dönemle yetkili; çağıran kutu girişte karar üretmez.</summary>
+    public const string Superseded = "superseded";
+}

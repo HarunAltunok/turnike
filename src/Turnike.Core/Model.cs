@@ -76,6 +76,12 @@ public enum Reason
     NotReady,
     StorageFailure,
     DeadlineExceeded,
+
+    /// <summary>Bu kutu etkinlik için karar yetkisini kaybetti (daha yüksek dönemli başka kutu devraldı, Master 15.3).</summary>
+    NotAuthoritative,
+
+    /// <summary>Devralmadan sonra son yedekle bulut arasındaki boşluk henüz onaylanmadı; kesin tekrar engeli askıda.</summary>
+    TakeoverGapUnresolved,
 }
 
 public enum TicketStatus

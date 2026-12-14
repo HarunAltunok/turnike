@@ -56,6 +56,8 @@ public sealed record ExhibitionSummary(
     IReadOnlyList<EdgeStreamDto> Edges,
     DateTimeOffset GeneratedAt);
 
+public sealed record ReviewItemDto(long Id, string Kind, string? Ref, string Detail, DateTimeOffset CreatedAt, DateTimeOffset? ResolvedAt, string? ResolvedBy);
+
 public sealed record DecisionCountDto(string Outcome, string Reason, int Count);
 
 public sealed record EdgeStreamDto(string EdgeId, int Epoch, long ContiguousSeq, long MaxSeq, long Received, DateTimeOffset? LastSeen, DateTimeOffset? LastEventAt);
@@ -297,17 +299,52 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         var (conn, tx) = (t.Connection, t.Transaction);
         var allowedExhibitions = await TenantExhibitionsAsync(conn, tx, edge.TenantId, ct);
         var publishFor = new HashSet<string>(StringComparer.Ordinal);
-        var epochs = new HashSet<int>();
+        var streams = new HashSet<(string EdgeId, int Epoch)>();
+        var histories = new Dictionary<string, SortedList<int, (string EdgeId, DateTimeOffset Since)>>(StringComparer.Ordinal);
 
-        foreach (var e in request.Events.OrderBy(e => e.Seq))
+        async Task<SortedList<int, (string EdgeId, DateTimeOffset Since)>> History(string exhibitionId)
         {
-            if (e.EdgeId != edge.EdgeId || !allowedExhibitions.Contains(e.ExhibitionId) || e.Seq <= 0 || string.IsNullOrEmpty(e.EventId))
+            if (!histories.TryGetValue(exhibitionId, out var h))
+            {
+                histories[exhibitionId] = h = await AuthorityStore.HistoryAsync(conn, tx, exhibitionId, ct);
+            }
+
+            return h;
+        }
+
+        foreach (var e in request.Events.OrderBy(e => e.EdgeId, StringComparer.Ordinal).ThenBy(e => e.Epoch).ThenBy(e => e.Seq))
+        {
+            if (!allowedExhibitions.Contains(e.ExhibitionId) || e.Seq <= 0 || e.Epoch <= 0 || string.IsNullOrEmpty(e.EventId))
             {
                 results.Add(new IngestItemResult(e.EventId, e.Seq, IngestStatus.Rejected, "Kapsam dışı veya geçersiz olay."));
                 continue;
             }
 
-            epochs.Add(e.Epoch);
+            var history = await History(e.ExhibitionId);
+            if (e.EdgeId != edge.EdgeId)
+            {
+                // Başka kutunun olayı yalnız onu devralan güncel yetkili tarafından, özgün kimliğiyle iletilebilir.
+                var relay = history.Count > 0 && history.Values[^1].EdgeId == edge.EdgeId && history.Keys[^1] > e.Epoch
+                    && history.TryGetValue(e.Epoch, out var src) && src.EdgeId == e.EdgeId;
+                if (!relay)
+                {
+                    results.Add(new IngestItemResult(e.EventId, e.Seq, IngestStatus.Rejected, "Başka kutunun olayı; devralma kaydı yok."));
+                    continue;
+                }
+            }
+
+            if (e.Type == EventTypes.Decision && history.Count > 0 && e.Epoch < history.Keys[^1])
+            {
+                // Yetki devrinden sonra eski dönemde verilmiş karar: gerçekleşmiş olay olarak kabul, ama incelemeye.
+                var next = history.Keys.FirstOrDefault(k => k > e.Epoch);
+                if (next > 0 && e.OccurredAt > history[next].Since)
+                {
+                    await AuthorityStore.ReviewAsync(conn, tx, edge.TenantId, e.ExhibitionId, "authority_overlap", $"{e.EdgeId}:{e.Epoch}",
+                        $"{e.EdgeId} kutusu {e.Epoch}. dönemde, yetki {history[next].EdgeId} kutusuna geçtikten sonra ({history[next].Since:u}) karar verdi; ilk örnek {e.OccurredAt:u}.", ct);
+                }
+            }
+
+            streams.Add((e.EdgeId, e.Epoch));
             await using (var sp = new NpgsqlCommand("SAVEPOINT ev", conn, tx))
             {
                 await sp.ExecuteNonQueryAsync(ct);
@@ -345,9 +382,10 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         }
 
         long contiguous = 0;
-        foreach (var epoch in epochs.DefaultIfEmpty(1))
+        foreach (var (streamEdge, epoch) in streams.OrderBy(x => x.EdgeId == edge.EdgeId).ThenBy(x => x.Epoch))
         {
-            contiguous = await AdvanceStreamAsync(conn, tx, edge, epoch, ct);
+            // Dönen değer çağıranın en yüksek dönemli kendi akışınındır (sıralamada sonda).
+            contiguous = await AdvanceStreamAsync(conn, tx, edge.TenantId, streamEdge, epoch, ct);
         }
 
         await tx.CommitAsync(ct);
@@ -540,7 +578,7 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
     }
 
     /// <summary>Kesintisiz kabul konumunu ilerletir; boşluk varsa orada durur (Master 11.4 "Kayıp onay testi").</summary>
-    private async Task<long> AdvanceStreamAsync(NpgsqlConnection conn, NpgsqlTransaction tx, EdgeIdentity edge, int epoch, CancellationToken ct)
+    private async Task<long> AdvanceStreamAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, string edgeId, int epoch, CancellationToken ct)
     {
         long contiguous;
         await using (var up = new NpgsqlCommand("""
@@ -549,16 +587,16 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
             RETURNING contiguous_seq
             """, conn, tx))
         {
-            up.Parameters.AddWithValue(edge.EdgeId);
+            up.Parameters.AddWithValue(edgeId);
             up.Parameters.AddWithValue(epoch);
-            up.Parameters.AddWithValue(edge.TenantId);
+            up.Parameters.AddWithValue(tenantId);
             up.Parameters.AddWithValue(time.GetUtcNow());
             contiguous = (long)(await up.ExecuteScalarAsync(ct))!;
         }
 
         await using (var seqs = new NpgsqlCommand("SELECT seq FROM events WHERE edge_id=$1 AND epoch=$2 AND seq > $3 ORDER BY seq", conn, tx))
         {
-            seqs.Parameters.AddWithValue(edge.EdgeId);
+            seqs.Parameters.AddWithValue(edgeId);
             seqs.Parameters.AddWithValue(epoch);
             seqs.Parameters.AddWithValue(contiguous);
             await using var r = await seqs.ExecuteReaderAsync(ct);
@@ -569,7 +607,7 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         }
 
         await using var set = new NpgsqlCommand("UPDATE edge_streams SET contiguous_seq=$3 WHERE edge_id=$1 AND epoch=$2", conn, tx);
-        set.Parameters.AddWithValue(edge.EdgeId);
+        set.Parameters.AddWithValue(edgeId);
         set.Parameters.AddWithValue(epoch);
         set.Parameters.AddWithValue(contiguous);
         await set.ExecuteNonQueryAsync(ct);
@@ -684,6 +722,37 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         }
 
         return list;
+    }
+
+    public async Task<List<ReviewItemDto>> ReviewsAsync(string tenantId, string exhibitionId, bool openOnly, CancellationToken ct)
+    {
+        await using var t = await db.BeginAsync(tenantId, ct);
+        await using var cmd = t.Command("""
+            SELECT id, kind, ref, detail, created_at, resolved_at, resolved_by FROM review_items
+            WHERE exhibition_id=$1 AND ($2 = false OR resolved_at IS NULL) ORDER BY id
+            """, exhibitionId, openOnly);
+        var list = new List<ReviewItemDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new ReviewItemDto(r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetString(3),
+                r.GetFieldValue<DateTimeOffset>(4), r.IsDBNull(5) ? null : r.GetFieldValue<DateTimeOffset>(5), r.IsDBNull(6) ? null : r.GetString(6)));
+        }
+
+        return list;
+    }
+
+    public async Task ResolveReviewAsync(string tenantId, string exhibitionId, long id, string actor, CancellationToken ct)
+    {
+        await using var t = await db.BeginAsync(tenantId, ct);
+        var n = await t.ExecAsync("UPDATE review_items SET resolved_at=$3, resolved_by=$4 WHERE exhibition_id=$1 AND id=$2 AND resolved_at IS NULL",
+            ct, exhibitionId, id, time.GetUtcNow(), actor);
+        if (n == 0)
+        {
+            throw new CloudRequestException(404, "Açık inceleme kaydı bulunamadı.");
+        }
+
+        await t.CommitAsync(ct);
     }
 
     // ------------------------------------------------------------ Yardımcılar

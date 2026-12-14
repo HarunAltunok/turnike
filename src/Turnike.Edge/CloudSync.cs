@@ -12,7 +12,11 @@ public sealed record SyncStatus(
     DateTimeOffset? LastAttempt,
     string? LastError,
     long CloudContiguousSeq,
-    int ConsecutiveFailures);
+    int ConsecutiveFailures)
+{
+    /// <summary>Buluttan son öğrenilen yetki bilgisi ve bu kutu için hükmü.</summary>
+    public AuthorityDto? Authority { get; init; }
+}
 
 public sealed record SyncResult(bool PullOk, bool PushOk, ActivationResult? Activation, int Sent, int Accepted, int Duplicates, int Conflicts, string? Error);
 
@@ -59,6 +63,8 @@ public sealed class CloudSync(
             using var http = httpFactory.CreateClient(HttpClientName);
             try
             {
+                // Önce yetki: başka kutu devraldıysa bu kutu girişte karar üretmeyi hemen bırakır.
+                await CheckAuthorityAsync(http, ct).ConfigureAwait(false);
                 activation = await PullAsync(http, ct).ConfigureAwait(false);
                 pullOk = activation?.Status != ActivationStatus.Rejected;
                 if (!pullOk)
@@ -103,6 +109,22 @@ public sealed class CloudSync(
         }
     }
 
+    private async Task CheckAuthorityAsync(HttpClient http, CancellationToken ct)
+    {
+        var url = $"api/edge/exhibitions/{Uri.EscapeDataString(_options.ExhibitionId)}/authority";
+        using var resp = await http.PostAsJsonAsync(url, new AuthorityClaim(controller.Epoch, controller.TakeoverFrom, controller.TakeoverAt), Json.Options, ct).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new HttpRequestException("Bulutta etkinlik bulunamadı", null, resp.StatusCode);
+        }
+
+        resp.EnsureSuccessStatusCode();
+        var authority = await resp.Content.ReadFromJsonAsync<AuthorityDto>(Json.Options, ct).ConfigureAwait(false)
+            ?? throw new HttpRequestException("Boş yetki yanıtı");
+        var verdict = await controller.ApplyAuthorityAsync(authority, ct).ConfigureAwait(false);
+        _status = _status with { Authority = authority with { Verdict = verdict } };
+    }
+
     private async Task<ActivationResult?> PullAsync(HttpClient http, CancellationToken ct)
     {
         var url = $"api/edge/exhibitions/{Uri.EscapeDataString(_options.ExhibitionId)}/list?known={controller.ListVersion}";
@@ -134,8 +156,9 @@ public sealed class CloudSync(
                 return (sent, accepted, duplicates, conflicts);
             }
 
+            // Olayın akış kimliği yazıldığı anda sabitlenmiştir (devralmada eski kutunun olayları kendi kimliğiyle gider).
             var request = new IngestRequest(Schema.Version, _options.EdgeId, batch.Select(e => new EdgeEventDto(
-                e.EventId, _options.EdgeId, _options.Epoch, e.Seq, e.Type, _options.ExhibitionId, e.OccurredAt, e.Payload)).ToList());
+                e.EventId, e.EdgeId, e.Epoch, e.StreamSeq, e.Type, _options.ExhibitionId, e.OccurredAt, e.Payload)).ToList());
             using var resp = await http.PostAsJsonAsync("api/edge/ingest", request, Json.Options, ct).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             var result = await resp.Content.ReadFromJsonAsync<IngestResponse>(Json.Options, ct).ConfigureAwait(false)

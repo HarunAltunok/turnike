@@ -12,7 +12,7 @@ public static class Migrations
     public static readonly IReadOnlyList<string> TenantTables =
     [
         "exhibitions", "tickets", "list_versions", "imports", "events", "event_conflicts", "edge_streams",
-        "decisions", "ticket_state_view", "audit_log",
+        "decisions", "ticket_state_view", "audit_log", "exhibition_authority", "authority_log", "review_items",
     ];
 
     private static readonly (int Version, string Name, string Sql)[] All =
@@ -181,6 +181,42 @@ public static class Migrations
                 client_ip text,
                 at timestamptz NOT NULL DEFAULT now());
             CREATE INDEX ix_audit_tenant ON audit_log(tenant_id, at);
+            """),
+        (2, "authority-epoch", """
+            -- Etkinlik başına karar yetkisi: dönem yalnız artar; düşük dönemli kutu giriş izni üretmez (Master 15.3).
+            CREATE TABLE exhibition_authority(
+                tenant_id text NOT NULL,
+                exhibition_id text PRIMARY KEY,
+                edge_id text NOT NULL,
+                epoch int NOT NULL CHECK (epoch > 0),
+                since timestamptz NOT NULL,
+                source text NOT NULL,
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            CREATE TABLE authority_log(
+                id bigserial PRIMARY KEY,
+                tenant_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                edge_id text NOT NULL,
+                epoch int NOT NULL,
+                since timestamptz NOT NULL,
+                source text NOT NULL,
+                actor text NOT NULL,
+                reason text,
+                UNIQUE(exhibition_id, epoch),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            -- İnsan incelemesi gereken durumlar (yetki çakışması, kiosk kod çakışması vb.).
+            CREATE TABLE review_items(
+                id bigserial PRIMARY KEY,
+                tenant_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                kind text NOT NULL,
+                ref text,
+                detail text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                resolved_at timestamptz,
+                resolved_by text,
+                UNIQUE(exhibition_id, kind, ref),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
             """),
     ];
 

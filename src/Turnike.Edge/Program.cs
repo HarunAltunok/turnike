@@ -26,6 +26,8 @@ builder.Services.AddSingleton<AccessController>();
 builder.Services.AddSingleton<CloudSync>();
 builder.Services.AddHostedService<CloudSyncService>();
 builder.Services.AddHostedService<SweepService>();
+builder.Services.AddSingleton<Turnike.Edge.Recovery.BackupManager>();
+builder.Services.AddHostedService<Turnike.Edge.Recovery.BackupService>();
 builder.Services.AddHttpClient(CloudSync.HttpClientName, (sp, http) =>
 {
     var o = sp.GetRequiredService<IOptions<EdgeOptions>>().Value;
@@ -151,17 +153,26 @@ admin.MapPost("/clock/confirm", (AccessController c, CancellationToken ct) =>
 
 admin.MapPost("/sync", (CloudSync s, CancellationToken ct) => Handle(() => s.SyncOnceAsync(ct)));
 
-admin.MapPost("/backup", (EdgeStore store, TimeProvider time) =>
+admin.MapPost("/backup", async (Turnike.Edge.Recovery.BackupManager backups, CancellationToken ct) =>
 {
-    var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(edge.DatabasePath))!, "backup",
-        $"edge-{time.GetUtcNow():yyyyMMddHHmmss}.db");
-    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-    store.BackupTo(path);
-    return Results.Ok(new { path });
+    try
+    {
+        var m = await backups.RunOnceAsync(ct: ct);
+        return Results.Ok(new { path = backups.Status.LastFile, manifest = m });
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException
+        or System.Security.Cryptography.CryptographicException)
+    {
+        return Results.Json(new { error = "Yedek alınamadı: " + e.Message }, statusCode: 500);
+    }
 });
 
+admin.MapPost("/takeover/confirm-gap", (AccessController c, CancellationToken ct) =>
+    Handle(async () => { await c.ConfirmTakeoverGapAsync(ct); return new { gapUnresolved = false }; }));
+
 // ---- Durum ----
-var status = app.MapGet("/api/status", (AccessController c, CloudSync s) => c.Status() with { Sync = s.Status });
+var status = app.MapGet("/api/status", (AccessController c, CloudSync s, Turnike.Edge.Recovery.BackupManager b) =>
+    c.Status() with { Sync = s.Status, Backup = b.Status });
 if (!edge.AllowAnonymousStatus)
 {
     status.RequireAuthorization(Roles.Viewer);

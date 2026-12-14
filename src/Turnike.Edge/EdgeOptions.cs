@@ -13,7 +13,10 @@ public sealed class EdgeOptions
 
     public string ExhibitionId { get; set; } = "expo-dev";
 
-    /// <summary>Yetki dönemi. Soğuk yedek devrinde artırılır (Master 7.1). V0.x'te elle verilir.</summary>
+    /// <summary>
+    /// İlk yetki dönemi. Yalnız yeni veritabanında kullanılır; sonra dönem veritabanında saklanır ve yalnız
+    /// devralma (turnike-tool backup restore) veya bulut ataması ile artar (Master 7.1, 15.3).
+    /// </summary>
     public int Epoch { get; set; } = 1;
 
     /// <summary>SQLite dosyası. Ağ paylaşımında olmamalı (Master 15.1).</summary>
@@ -47,6 +50,8 @@ public sealed class EdgeOptions
     public bool RequireKeys { get; set; } = true;
 
     public CloudOptions Cloud { get; set; } = new();
+
+    public Recovery.BackupOptions Backup { get; set; } = new();
 
     /// <summary>Bulut yoksa (tek başına çalışma) yerel CSV ile etkinleştirilen listenin politikası.</summary>
     public PolicyOptions StandalonePolicy { get; set; } = new();

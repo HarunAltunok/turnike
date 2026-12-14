@@ -442,7 +442,7 @@ public class EdgeStandaloneTests
         using var http = host.Device();
         await new VirtualGate(http, "G1").ScanAsync("00042");
         using var admin = host.AdminClient();
-        var path = (await admin.PostAsync("/api/admin/backup", null).OkAsync<Dictionary<string, string>>())["path"];
+        var path = (await admin.PostAsync("/api/admin/backup", null).OkAsync<System.Text.Json.JsonElement>()).GetProperty("path").GetString()!;
         Assert.True(File.Exists(path));
         using var copy = new EdgeStore(path, new StorageFaultInjector());
         Assert.Equal("ok", copy.QuickCheck());
