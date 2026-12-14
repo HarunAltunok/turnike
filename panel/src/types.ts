@@ -199,3 +199,13 @@ export type EdgeHealth = {
     diskFreeBytes: number | null; latencyP95Ms: number;
   };
 };
+
+export type SigningKey = {
+  kid: string; issuer: string; status: string; signing: boolean; cloudHeld: boolean; gateGroups: string[]; days: string[];
+  notBefore: string | null; notAfter: string | null; note: string | null; createdAt: string; createdBy: string | null;
+  changedAt: string | null; changedBy: string | null; publicKey: string;
+};
+
+export type SignedCodeResult = {
+  code: string; codeId: string; ticketId: string; kid: string; expiresAt: string; revokedPrevious: string[]; listVersion: number | null;
+};

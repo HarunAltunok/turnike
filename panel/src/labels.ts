@@ -14,6 +14,10 @@ export const reasonLabel: Record<string, string> = {
   NotReady: "Sistem hazır değil",
   StorageFailure: "Kayıt yapılamadı",
   DeadlineExceeded: "Süre doldu",
+  NotAuthoritative: "Bu kutunun yetkisi devredildi",
+  TakeoverGapUnresolved: "Devralma boşluğu onaylanmadı",
+  GateCommandFailed: "Kapı komutu uygulanmadı",
+  SignatureInvalid: "İmzalı QR geçersiz",
 };
 
 export const outcomeLabel: Record<string, string> = { Allow: "İzin", Deny: "Ret", Review: "İnceleme" };

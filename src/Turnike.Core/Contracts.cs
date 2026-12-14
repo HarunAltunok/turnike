@@ -55,7 +55,9 @@ public sealed record ListSnapshotDto(
     long Version,
     string Digest,
     PolicyDto Policy,
-    IReadOnlyList<TicketDto> Tickets);
+    IReadOnlyList<TicketDto> Tickets,
+    IReadOnlyList<Security.SigningKeyDto>? SigningKeys = null,
+    IReadOnlyList<string>? RevokedCodeIds = null);
 
 /// <summary>Sahadan buluta tek olay. Payload JSON metnidir; aynı olay kimliğiyle farklı içerik çakışmadır.</summary>
 public sealed record EdgeEventDto(
@@ -91,6 +93,7 @@ public static class EventTypes
     public const string TicketIssued = "ticket_issued";
     public const string ListActivated = "list_activated";
     public const string GateCommand = "gate_command";
+    public const string SignedTicketSeen = "signed_ticket_seen";
 }
 
 public static class ListDigest
@@ -99,7 +102,13 @@ public static class ListDigest
     /// Liste içeriğinin kanonik SHA-256 özeti. Biletler kimliğe göre sıralanır, her alan uzunluk önekiyle
     /// yazılır; böylece ayırıcı karakter içeren kodlar da çakışma üretmez.
     /// </summary>
-    public static string Compute(string exhibitionId, long version, PolicyDto policy, IEnumerable<TicketDto> tickets)
+    public static string Compute(ListSnapshotDto s) =>
+        Compute(s.ExhibitionId, s.Version, s.Policy, s.Tickets, s.SigningKeys, s.RevokedCodeIds);
+
+    /// <param name="signingKeys">İmzalı QR açık anahtarları. Boşsa özete hiç girmez (eski listelerin özeti değişmez).</param>
+    /// <param name="revokedCodeIds">İptal edilmiş imzalı kod kimlikleri (yeniden basımda eski kod). Boşsa özete girmez.</param>
+    public static string Compute(string exhibitionId, long version, PolicyDto policy, IEnumerable<TicketDto> tickets,
+        IEnumerable<Security.SigningKeyDto>? signingKeys = null, IEnumerable<string>? revokedCodeIds = null)
     {
         var sb = new StringBuilder();
         void W(string s) => sb.Append(s.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(s);
@@ -118,6 +127,33 @@ public static class ListDigest
             W(string.Join(",", t.ValidDays.Order(StringComparer.Ordinal)));
             W(string.Join("\u001f", t.GateGroups.Order(StringComparer.Ordinal)));
             W(t.Source.ToLowerInvariant());
+        }
+
+        var keys = signingKeys?.OrderBy(k => k.Kid, StringComparer.Ordinal).ToList() ?? [];
+        if (keys.Count > 0)
+        {
+            W("keys");
+            foreach (var k in keys)
+            {
+                W(k.Kid);
+                W(k.Issuer);
+                W(k.PublicKey);
+                W(k.Status);
+                W(k.NotBefore?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) ?? "");
+                W(k.NotAfter?.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) ?? "");
+                W(string.Join("\u001f", k.GateGroups.Order(StringComparer.Ordinal)));
+                W(string.Join(",", k.Days.Order(StringComparer.Ordinal)));
+            }
+        }
+
+        var revoked = revokedCodeIds?.Order(StringComparer.Ordinal).ToList() ?? [];
+        if (revoked.Count > 0)
+        {
+            W("revoked-codes");
+            foreach (var r in revoked)
+            {
+                W(r);
+            }
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));

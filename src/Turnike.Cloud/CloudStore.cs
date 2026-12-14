@@ -1002,8 +1002,9 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
             .OrderBy(t => t.TicketId, StringComparer.Ordinal)
             .Select(t => new TicketDto(t.TicketId, t.Code, t.Status, t.ValidDays, t.GateGroups, t.Source))
             .ToList();
-        var digest = ListDigest.Compute(exhibitionId, version, policy, tickets);
-        var snapshot = new ListSnapshotDto(Schema.Version, tenantId, exhibitionId, version, digest, policy, tickets);
+        var (keys, revokedCodes) = await SignedCodes.ForSnapshotAsync(conn, tx, exhibitionId, now, ct);
+        var digest = ListDigest.Compute(exhibitionId, version, policy, tickets, keys, revokedCodes);
+        var snapshot = new ListSnapshotDto(Schema.Version, tenantId, exhibitionId, version, digest, policy, tickets, keys, revokedCodes);
 
         await using var ins = new NpgsqlCommand(
             "INSERT INTO list_versions(tenant_id, exhibition_id, version, digest, ticket_count, origin, snapshot) VALUES($7,$1,$2,$3,$4,$5,$6)", conn, tx);

@@ -85,6 +85,10 @@ public enum Reason
 
     /// <summary>Karar izin verdi ama ayrı kapı komutu (röle/denetleyici) uygulanmadı; kapı açılmadı (Master 10.3).</summary>
     GateCommandFailed,
+
+    /// <summary>İmzalı QR profiline ait ama imza, anahtar, veren, hedef veya kapsam doğrulanamadı (Master 12.4).
+    /// Genel kod aramasına düşmez.</summary>
+    SignatureInvalid,
 }
 
 public enum TicketStatus
@@ -101,6 +105,10 @@ public enum TicketSource
 
     /// <summary>Kayıt firması API'si (kaynak: entegrasyon istemcisi).</summary>
     Api,
+
+    /// <summary>Listede olmayan, imzası kutuda doğrulanmış bilet (Master 12.3). Kodu saklanmaz; ham kodla aranamaz,
+    /// her okutmada imza yeniden doğrulanır.</summary>
+    Signed,
 }
 
 /// <summary>

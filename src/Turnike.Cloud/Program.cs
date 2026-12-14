@@ -59,6 +59,7 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridge>());
 builder.Services.AddSingleton<LiveNotifier>();
 builder.Services.AddSingleton<MonitoringStore>();
 builder.Services.AddSingleton<Retention>();
+builder.Services.AddSingleton<SignedCodes>();
 builder.Services.AddHostedService<RetentionService>();
 builder.Services.AddSingleton<AlarmMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlarmMonitor>());
@@ -304,6 +305,81 @@ app.MapPost("/api/alarms/{alarmId:long}/ack", (long alarmId, AckAlarmRequest r, 
 
 app.MapGet("/api/edge-health", (string? tenantId, HttpContext http, MonitoringStore m, CancellationToken ct) =>
     Handle(() => m.HealthAsync(Caller.From(http.User).TenantFor(tenantId), ct))).RequireAuthorization(Policies.Viewer);
+
+// ---- İmzalı QR (Master 12.4) ----
+app.MapGet("/api/signing-keys", (string? tenantId, HttpContext http, SignedCodes sc, CancellationToken ct) =>
+    Handle(() => sc.ListKeysAsync(Caller.From(http.User).TenantFor(tenantId), ct))).RequireAuthorization(Policies.Viewer);
+
+app.MapPost("/api/signing-keys", (string? tenantId, SigningKeyCreateRequest r, HttpContext http, SignedCodes sc, IdentityStore id,
+    LiveNotifier live, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = c.TenantFor(tenantId);
+    var (key, versions) = await sc.CreateKeyAsync(tenant, r, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "signing_key_created", key.Kid, key.Signing ? "üretimde" : "dağıtımda", Ip(http), ct);
+    NotifyLists(live, tenant, versions);
+    return new { key, versions };
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/signing-keys/import", (string? tenantId, SigningKeyImportRequest r, HttpContext http, SignedCodes sc, IdentityStore id,
+    LiveNotifier live, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = c.TenantFor(tenantId);
+    var (key, versions) = await sc.ImportKeyAsync(tenant, r, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "signing_key_imported", key.Kid, key.Issuer, Ip(http), ct);
+    NotifyLists(live, tenant, versions);
+    return new { key, versions };
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/signing-keys/{kid}/{action}", (string kid, string action, string? tenantId, HttpContext http, SignedCodes sc, IdentityStore id,
+    LiveNotifier live, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = c.TenantFor(tenantId);
+    var versions = action switch
+    {
+        "use" => await sc.UseForSigningAsync(tenant, kid, c.Actor, ct),
+        "retire" => await sc.ChangeStatusAsync(tenant, kid, revoke: false, c.Actor, ct),
+        "revoke" => await sc.ChangeStatusAsync(tenant, kid, revoke: true, c.Actor, ct),
+        _ => throw new CloudRequestException(404, "Bilinmeyen işlem (use, retire, revoke)."),
+    };
+    await id.AuditAsync(tenant, c.Actor, "signing_key_" + action, kid, null, Ip(http), ct);
+    NotifyLists(live, tenant, versions);
+    return new { kid, action, versions };
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/exhibitions/{exhibitionId}/tickets/{ticketId}/signed-code", (string exhibitionId, string ticketId, SignedCodeRequest r,
+    HttpContext http, SignedCodes sc, IdentityStore id, LiveNotifier live, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    var result = await sc.IssueAsync(tenant, exhibitionId, ticketId, r, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "signed_code_issued", ticketId,
+        $"code={result.CodeId} kid={result.Kid} revokedPrevious={result.RevokedPrevious.Count}", Ip(http), ct);
+    if (result.ListVersion is not null)
+    {
+        live.Notify(tenant, exhibitionId, LiveKinds.List);
+    }
+
+    return result;
+})).RequireAuthorization(Policies.Operator);
+
+app.MapGet("/api/exhibitions/{exhibitionId}/tickets/{ticketId}/signed-codes", (string exhibitionId, string ticketId, HttpContext http,
+    SignedCodes sc, IdentityStore id, CancellationToken ct) => Handle(async () =>
+    await sc.ListCodesAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ticketId, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+app.MapPost("/api/exhibitions/{exhibitionId}/signed-codes/{codeId}/revoke", (string exhibitionId, string codeId, HttpContext http,
+    SignedCodes sc, IdentityStore id, LiveNotifier live, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    var version = await sc.RevokeCodeAsync(tenant, exhibitionId, codeId, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "signed_code_revoked", codeId, $"version={version}", Ip(http), ct);
+    live.Notify(tenant, exhibitionId, LiveKinds.List);
+    return new { codeId, version };
+})).RequireAuthorization(Policies.Operator);
 
 // ---- KVKK saklama ve silme (Master 12.5) ----
 app.MapGet("/api/exhibitions/{exhibitionId}/retention", (string exhibitionId, HttpContext http, Retention rt, IdentityStore id, CancellationToken ct) =>
@@ -599,6 +675,14 @@ static async Task<byte[]?> ReadBodyAsync(HttpRequest http, int max, Cancellation
     }
 
     return ms.ToArray();
+}
+
+static void NotifyLists(LiveNotifier live, string tenant, IReadOnlyDictionary<string, long> versions)
+{
+    foreach (var ex in versions.Keys)
+    {
+        live.Notify(tenant, ex, LiveKinds.List);
+    }
 }
 
 static string? Ip(HttpContext http) => http.Connection.RemoteIpAddress?.ToString();

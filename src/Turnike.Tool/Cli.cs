@@ -44,6 +44,14 @@ public static class Cli
               Buluta gönderilmemiş veya çakışmalı olay varsa çalışmaz. Silinenlerin özetini kanıt olarak yazdırır.
               Hizmet durdurulmuş olmalı.
 
+          qr keygen --out <dizin>
+              Bağımsız QR üreticisi için P-256 anahtar çifti: qr-signing.key (özel, 0600, cihazda kalır) ve açık anahtar.
+              Açık anahtarı ve kid'i yazdırır; bulutta POST /api/signing-keys/import ile dar kapsam ve süreyle kaydedin.
+
+          qr sign --key <qr-signing.key> --issuer <ad> --tenant <firma> --exhibition <etkinlik> --ticket <bilet-kimliği>
+                  [--code-id <kimlik>] [--day YYYY-AA-GG ...] [--group <kapı-grubu> ...] [--hours 24]
+              İmzalı QR (Master 12.4) üretir ve yazdırır. Saha denemesi ve bağımsız üretici içindir; kişisel veri koymaz.
+
           new-key
               Rastgele erişim anahtarı yazdırır (Edge:DeviceKey, KioskKey, AdminKey, entegrasyon anahtarları).
 
@@ -84,6 +92,38 @@ public static class Cli
                         a.Optional("sensor") == "true", a.Int("timeout-ms", 1500), a.Optional("tls") == "true", output);
                 case "edge wipe":
                     return EdgeWipe(a, output);
+                case "qr keygen":
+                {
+                    var dir = a.Required("out");
+                    Directory.CreateDirectory(dir);
+                    var keyPath = Path.Combine(dir, "qr-signing.key");
+                    if (File.Exists(keyPath))
+                    {
+                        throw new IOException($"{keyPath} zaten var; mevcut anahtarı ezmem.");
+                    }
+
+                    var (pub, priv) = SignedQr.NewKeyPair();
+                    WriteSecret(keyPath, priv);
+                    output.WriteLine($"Özel anahtar: {keyPath} (cihazdan çıkmamalı)");
+                    output.WriteLine($"kid: {SignedQr.KeyIdFor(pub)}");
+                    output.WriteLine($"publicKey: {pub}");
+                    return 0;
+                }
+
+                case "qr sign":
+                {
+                    using var key = SignedQr.ImportPrivateKey(File.ReadAllText(a.Required("key")).Trim());
+                    var pub = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+                    var now = DateTimeOffset.UtcNow;
+                    var claims = new SignedTicketClaims(SignedQr.ProfileVersion, a.Required("issuer"), SignedQr.DefaultAudience,
+                        a.Required("tenant"), a.Required("exhibition"), a.Required("ticket"),
+                        a.Optional("code-id") ?? Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(10)),
+                        now.ToUnixTimeSeconds(), now.ToUnixTimeSeconds() - 60, now.AddHours(a.Int("hours", 24)).ToUnixTimeSeconds(),
+                        a.All("day"), a.All("group"));
+                    output.WriteLine(SignedQr.Sign(claims, SignedQr.KeyIdFor(pub), key));
+                    return 0;
+                }
+
                 case "new-key":
                     output.WriteLine(Secrets.NewToken());
                     return 0;
@@ -364,7 +404,7 @@ public static class Cli
             }
 
             var two = words.Count >= 2 ? words[0] + " " + words[1] : null;
-            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen" or "device simulate" or "edge wipe")
+            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen" or "device simulate" or "edge wipe" or "qr keygen" or "qr sign")
             {
                 Command = two;
                 _positional.AddRange(words.Skip(2));

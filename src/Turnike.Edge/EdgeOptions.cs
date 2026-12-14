@@ -58,6 +58,10 @@ public sealed class EdgeOptions
 
     public Recovery.BackupOptions Backup { get; set; } = new();
 
+    /// <summary>İmzalı QR profili (Master 12.4). Anahtarlar normalde buluttan listeyle gelir; burada yalnız bağımsız
+    /// üreticiler (ör. buluta bağlı olmayan kayıt cihazı) için sabit açık anahtar tanımlanır.</summary>
+    public SignedQrOptions SignedQr { get; set; } = new();
+
     /// <summary>Bulut yoksa (tek başına çalışma) yerel CSV ile etkinleştirilen listenin politikası.</summary>
     public PolicyOptions StandalonePolicy { get; set; } = new();
 
@@ -171,4 +175,38 @@ public sealed class PolicyOptions
     public int PendingGrantTimeoutMs { get; set; } = 8000;
 
     public PolicyDto ToDto() => new(TimeZone, Days, ReentryMode.ToString(), PendingGrantTimeoutMs);
+}
+
+public sealed class SignedQrOptions
+{
+    /// <summary>İmzalı biletin hedefi (aud). Başka uygulama için üretilmiş imzalı kod kabul edilmez.</summary>
+    public string Audience { get; set; } = Turnike.Core.Security.SignedQr.DefaultAudience;
+
+    /// <summary>nbf/exp/iat için kabul edilen saat sapması.</summary>
+    public int MaxClockSkewSeconds { get; set; } = 120;
+
+    public List<StaticSigningKey> Keys { get; set; } = [];
+}
+
+/// <summary>Yapılandırmadan gelen açık anahtar. Listeyle aynı kid gelirse ve iptal edilmişse liste kazanır.</summary>
+public sealed class StaticSigningKey
+{
+    public string Kid { get; set; } = "";
+
+    public string Issuer { get; set; } = "";
+
+    /// <summary>base64 SPKI (DER) P-256 açık anahtarı.</summary>
+    public string PublicKey { get; set; } = "";
+
+    public string Status { get; set; } = Turnike.Core.Security.SigningKeyDto.Statuses.Active;
+
+    public DateTimeOffset? NotBefore { get; set; }
+
+    public DateTimeOffset? NotAfter { get; set; }
+
+    public List<string> GateGroups { get; set; } = [];
+
+    public List<string> Days { get; set; } = [];
+
+    public Turnike.Core.Security.SigningKeyDto ToDto() => new(Kid, Issuer, PublicKey, Status, NotBefore, NotAfter, GateGroups, Days);
 }
