@@ -1,100 +1,322 @@
+using System.Security.Cryptography.X509Certificates;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication.Certificate;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Turnike.Cloud;
+using Turnike.Cloud.Data;
+using Turnike.Cloud.Security;
 using Turnike.Core;
+using Turnike.Core.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.AddSystemd();
+builder.Services.AddWindowsService();
+
+var cloudOptions = builder.Configuration.GetSection(CloudOptions.Section).Get<CloudOptions>() ?? new CloudOptions();
 builder.Services.Configure<CloudOptions>(builder.Configuration.GetSection(CloudOptions.Section));
+builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection(DatabaseOptions.Section));
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
-    builder.Configuration.GetConnectionString("Cloud")
-    ?? throw new InvalidOperationException("ConnectionStrings:Cloud tanımlı değil.")));
+
+var appConnection = builder.Configuration.GetConnectionString("Cloud")
+    ?? throw new InvalidOperationException("ConnectionStrings:Cloud tanımlı değil.");
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(appConnection));
+builder.Services.AddSingleton(sp =>
+{
+    var maint = builder.Configuration.GetConnectionString("CloudMaintenance");
+    return new MaintenanceDataSource(string.IsNullOrEmpty(maint) ? sp.GetRequiredService<NpgsqlDataSource>() : NpgsqlDataSource.Create(maint));
+});
+builder.Services.AddSingleton<CloudDb>();
 builder.Services.AddSingleton<CloudStore>();
-builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+builder.Services.AddSingleton<IdentityStore>();
+
+// ---- Cihaz kimliği: karşılıklı TLS (Master 12.2) ----
+X509Certificate2? deviceCa = null;
+if (!string.IsNullOrEmpty(cloudOptions.Mtls.CaCertificatePath))
+{
+    deviceCa = X509Certificate2.CreateFromPem(File.ReadAllText(cloudOptions.Mtls.CaCertificatePath));
+    builder.WebHost.ConfigureKestrel(k => k.ConfigureHttpsDefaults(h =>
+    {
+        // TLS katmanı sertifikayı ister ama zinciri kendi kökümüzle kimlik doğrulama adımı denetler; panel tarayıcıları
+        // sertifikasız bağlanabilir. Cihaz uçları ayrıca "edge" politikasıyla korunur.
+        h.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+        h.AllowAnyClientCertificate();
+    }));
+    if (!string.IsNullOrEmpty(cloudOptions.Mtls.ForwardedHeader))
+    {
+        builder.Services.AddCertificateForwarding(f =>
+        {
+            f.CertificateHeader = cloudOptions.Mtls.ForwardedHeader;
+            f.HeaderConverter = h => ForwardedCertificate.Parse(h)!;
+        });
+    }
+}
+
+builder.Services.AddTurnikeAuth(cloudOptions, deviceCa);
+builder.Services.AddRateLimiter(r =>
+{
+    r.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    r.AddPolicy("login", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = Math.Max(1, cloudOptions.Sessions.LoginPerMinutePerIp), Window = TimeSpan.FromMinutes(1) }));
+});
+if (cloudOptions.CorsOrigins.Count > 0)
+{
+    builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins([.. cloudOptions.CorsOrigins]).AllowAnyHeader().AllowAnyMethod()));
+}
 
 var app = builder.Build();
-await app.Services.GetRequiredService<CloudStore>().EnsureSchemaAsync();
-app.UseCors();
 
-var options = app.Services.GetRequiredService<IOptions<CloudOptions>>().Value;
-
-// ---- Yönetim (platform operatörü) ----
-var admin = app.MapGroup("/api").AddEndpointFilter(async (ctx, next) =>
+var db = app.Services.GetRequiredService<CloudDb>();
+if (app.Services.GetRequiredService<IOptions<DatabaseOptions>>().Value.MigrateOnStartup)
 {
-    if (!string.IsNullOrEmpty(options.AdminKey) && !KeyEquals(ctx.HttpContext.Request.Headers["X-Admin-Key"], options.AdminKey))
+    await db.MigrateAsync(CancellationToken.None);
+}
+
+await db.CheckPostureAsync(CancellationToken.None);
+var identityStore = app.Services.GetRequiredService<IdentityStore>();
+await identityStore.SeedEdgesAsync(CancellationToken.None);
+await identityStore.EnsureBootstrapAdminAsync(CancellationToken.None);
+
+if (!string.IsNullOrEmpty(cloudOptions.Mtls.ForwardedHeader) && deviceCa is not null)
+{
+    app.UseCertificateForwarding();
+}
+
+if (cloudOptions.CorsOrigins.Count > 0)
+{
+    app.UseCors();
+}
+
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+
+// ---- Oturum ----
+app.MapPost("/api/auth/login", async (LoginRequest r, IdentityStore id, HttpContext http, CancellationToken ct) =>
+{
+    var ip = http.Connection.RemoteIpAddress?.ToString();
+    var result = await id.LoginAsync(r.Username, r.Password, ip, ct);
+    await id.AuditAsync(result?.User.TenantId, r.Username ?? "?", result is null ? "login_failed" : "login", null, null, ip, ct);
+    return result is null
+        ? Results.Json(new { error = "Kullanıcı adı veya parola hatalı ya da hesap geçici olarak kilitli." }, statusCode: 401)
+        : Results.Ok(result);
+}).RequireRateLimiting("login").AllowAnonymous();
+
+app.MapPost("/api/auth/logout", async (HttpContext http, IdentityStore id, CancellationToken ct) =>
+{
+    var header = http.Request.Headers.Authorization.ToString();
+    if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
     {
-        return Results.Json(new { error = "Yetkisiz" }, statusCode: 401);
+        await id.LogoutAsync(header["Bearer ".Length..].Trim(), ct);
     }
 
-    return await next(ctx);
-});
+    return Results.Ok(new { loggedOut = true });
+}).RequireAuthorization(Policies.AnyUser);
 
-admin.MapPost("/tenants", (CreateTenantRequest r, CloudStore s, CancellationToken ct) =>
-    Handle(async () => { await s.CreateTenantAsync(r, ct); return new { r.TenantId }; }));
-
-admin.MapPost("/exhibitions", (CreateExhibitionRequest r, CloudStore s, CancellationToken ct) =>
-    Handle(async () => { await s.CreateExhibitionAsync(r, ct); return new { r.ExhibitionId }; }));
-
-admin.MapPost("/exhibitions/{exhibitionId}/imports", async (string exhibitionId, bool? dryRun, bool? revokeMissing,
-    HttpRequest http, CloudStore s, CancellationToken ct) =>
+app.MapGet("/api/auth/me", (HttpContext http) =>
 {
+    var c = Caller.From(http.User);
+    return Results.Ok(new { c.UserId, username = c.Actor, c.Role, c.TenantId, c.Kind });
+}).RequireAuthorization();
+
+app.MapPost("/api/auth/password", (ChangePasswordRequest r, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    if (!await id.VerifyPasswordAsync(c.UserId!.Value, r.CurrentPassword, ct))
+    {
+        throw new CloudRequestException(400, "Mevcut parola hatalı.");
+    }
+
+    await id.SetPasswordAsync(c.UserId.Value, r.NewPassword, ct);
+    await id.AuditAsync(c.TenantId, c.Actor, "password_changed", c.UserId.ToString(), null, Ip(http), ct);
+    return new { changed = true, reloginRequired = true };
+})).RequireAuthorization(Policies.AnyUser);
+
+// ---- Platform: firma ve cihaz kaydı ----
+app.MapPost("/api/tenants", (CreateTenantRequest r, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    await id.CreateTenantAsync(r.TenantId, r.Name, ct);
+    await id.AuditAsync(null, Caller.From(http.User).Actor, "tenant_created", r.TenantId, null, Ip(http), ct);
+    return new { r.TenantId };
+})).RequireAuthorization(Policies.Platform);
+
+app.MapGet("/api/tenants", (HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    return await id.TenantsAsync(c.IsPlatform ? null : c.TenantId, ct);
+})).RequireAuthorization(Policies.Viewer);
+
+app.MapPost("/api/edges", (RegisterEdgeRequest r, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var edge = await id.RegisterEdgeAsync(r, ct);
+    await id.AuditAsync(r.TenantId, Caller.From(http.User).Actor, "edge_registered", r.EdgeId, null, Ip(http), ct);
+    return edge;
+})).RequireAuthorization(Policies.Platform);
+
+app.MapPost("/api/edges/{edgeId}/certificates", (string edgeId, AddCertificateRequest r, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    await id.AddCertificateAsync(edgeId, r.CertificatePem, ct);
+    await id.AuditAsync(null, Caller.From(http.User).Actor, "edge_certificate_added", edgeId, null, Ip(http), ct);
+    return new { edgeId };
+})).RequireAuthorization(Policies.Platform);
+
+app.MapPost("/api/edges/{edgeId}/revoke", (string edgeId, string? thumbprint, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    await id.RevokeEdgeAsync(edgeId, thumbprint, ct);
+    await id.AuditAsync(null, Caller.From(http.User).Actor, thumbprint is null ? "edge_revoked" : "edge_certificate_revoked",
+        edgeId, thumbprint, Ip(http), ct);
+    return new { edgeId, thumbprint, revoked = true };
+})).RequireAuthorization(Policies.Platform);
+
+app.MapGet("/api/edges", (HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    return await id.EdgesAsync(c.IsPlatform ? null : c.TenantId, ct);
+})).RequireAuthorization(Policies.TenantAdmin);
+
+// ---- Kullanıcılar ----
+app.MapGet("/api/users", (string? tenantId, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    return await id.UsersAsync(c.IsPlatform ? tenantId : c.TenantFor(tenantId), ct);
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/users", (CreateUserRequest r, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    if (!c.IsPlatform && (r.Role == Roles.PlatformAdmin || !Roles.AtLeast(c.Role, r.Role)))
+    {
+        throw new CloudRequestException(403, "Bu rolü veremezsiniz.");
+    }
+
+    var req = r with { TenantId = r.Role == Roles.PlatformAdmin ? null : c.TenantFor(r.TenantId) };
+    var user = await id.CreateUserAsync(req, ct);
+    await id.AuditAsync(req.TenantId, c.Actor, "user_created", user.Username, user.Role, Ip(http), ct);
+    return user;
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/users/{userId:guid}/{action:regex(^(disable|enable)$)}", (Guid userId, string action, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var target = await ManageableUserAsync(c, userId, id, ct);
+    if (target.UserId == c.UserId)
+    {
+        throw new CloudRequestException(400, "Kendi hesabınızı kapatamazsınız.");
+    }
+
+    await id.SetDisabledAsync(userId, action == "disable", ct);
+    await id.AuditAsync(target.TenantId, c.Actor, "user_" + action + "d", target.Username, null, Ip(http), ct);
+    return new { userId, disabled = action == "disable" };
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/users/{userId:guid}/password", (Guid userId, ResetPasswordRequest r, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var target = await ManageableUserAsync(c, userId, id, ct);
+    await id.SetPasswordAsync(userId, r.Password, ct);
+    await id.AuditAsync(target.TenantId, c.Actor, "password_reset", target.Username, null, Ip(http), ct);
+    return new { userId, reset = true };
+})).RequireAuthorization(Policies.TenantAdmin);
+
+// ---- Etkinlik ve liste ----
+app.MapGet("/api/exhibitions", (string? tenantId, HttpContext http, CloudStore s, CancellationToken ct) =>
+    Handle(() => s.ExhibitionsAsync(Caller.From(http.User).TenantFor(tenantId), ct))).RequireAuthorization(Policies.Viewer);
+
+app.MapPost("/api/exhibitions", (CreateExhibitionRequest r, HttpContext http, CloudStore s, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = c.TenantFor(r.TenantId);
+    await s.CreateExhibitionAsync(tenant, r, ct);
+    await id.AuditAsync(tenant, c.Actor, "exhibition_created", r.ExhibitionId, null, Ip(http), ct);
+    return new { r.ExhibitionId, tenantId = tenant };
+})).RequireAuthorization(Policies.TenantAdmin);
+
+app.MapPost("/api/exhibitions/{exhibitionId}/imports", async (string exhibitionId, bool? dryRun, bool? revokeMissing,
+    HttpRequest http, CloudStore s, IdentityStore id, CancellationToken ct) => await Handle(async () =>
+{
+    var c = Caller.From(http.HttpContext.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
     using var reader = new StreamReader(http.Body, System.Text.Encoding.UTF8);
     var csv = await reader.ReadToEndAsync(ct);
-    return await Handle(() => s.ImportCsvAsync(exhibitionId, csv, dryRun ?? false, revokeMissing ?? false, ct));
-});
-
-admin.MapPost("/exhibitions/{exhibitionId}/tickets/{ticketId}/revoke", (string exhibitionId, string ticketId, CloudStore s, CancellationToken ct) =>
-    Handle(async () => new { version = await s.RevokeTicketAsync(exhibitionId, ticketId, ct) }));
-
-admin.MapGet("/exhibitions/{exhibitionId}/summary", (string exhibitionId, CloudStore s, CancellationToken ct) =>
-    Handle(() => s.SummaryAsync(exhibitionId, ct)));
-
-// ---- Edge cihazları ----
-app.MapGet("/api/edge/exhibitions/{exhibitionId}/list", async (string exhibitionId, long? known, HttpContext http, CloudStore s, CancellationToken ct) =>
-{
-    var edge = Authenticate(http, options);
-    if (edge is null)
+    var result = await s.ImportCsvAsync(tenant, exhibitionId, csv, dryRun ?? false, revokeMissing ?? false, c.Actor, ct);
+    if (result.Applied)
     {
-        return Results.Json(new { error = "Yetkisiz" }, statusCode: 401);
+        await id.AuditAsync(tenant, c.Actor, "list_imported", exhibitionId,
+            $"version={result.Version} added={result.Added} updated={result.Updated} revoked={result.RevokedMissing}", Ip(http.HttpContext), ct);
     }
 
+    return result;
+})).RequireAuthorization(Policies.Operator);
+
+app.MapPost("/api/exhibitions/{exhibitionId}/tickets/{ticketId}/revoke", (string exhibitionId, string ticketId, HttpContext http,
+    CloudStore s, IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    var version = await s.RevokeTicketAsync(tenant, exhibitionId, ticketId, ct);
+    await id.AuditAsync(tenant, c.Actor, "ticket_revoked", ticketId, $"version={version}", Ip(http), ct);
+    return new { version };
+})).RequireAuthorization(Policies.Operator);
+
+app.MapGet("/api/exhibitions/{exhibitionId}/summary", (string exhibitionId, HttpContext http, CloudStore s, IdentityStore id, CancellationToken ct) =>
+    Handle(async () => await s.SummaryAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+// ---- Edge cihazları ----
+app.MapGet("/api/edge/whoami", (HttpContext http) =>
+{
+    var c = Caller.From(http.User);
+    return Results.Ok(new { edgeId = c.EdgeId, tenantId = c.TenantId, method = http.User.FindFirst(TurnikeClaims.Method)?.Value });
+}).RequireAuthorization(Policies.Edge);
+
+app.MapGet("/api/edge/exhibitions/{exhibitionId}/list", async (string exhibitionId, long? known, HttpContext http, CloudStore s, CancellationToken ct) =>
+{
+    var c = Caller.From(http.User);
     try
     {
-        var snapshot = await s.GetSnapshotAsync(edge.TenantId, exhibitionId, known ?? -1, ct);
+        var snapshot = await s.GetSnapshotAsync(c.TenantId!, exhibitionId, known ?? -1, ct);
         return snapshot is null ? Results.StatusCode(304) : Results.Text(snapshot, "application/json");
     }
     catch (CloudRequestException e)
     {
         return Results.Json(new { error = e.Message }, statusCode: e.StatusCode);
     }
-});
+}).RequireAuthorization(Policies.Edge);
 
 app.MapPost("/api/edge/ingest", (IngestRequest r, HttpContext http, CloudStore s, CancellationToken ct) =>
 {
-    var edge = Authenticate(http, options);
-    return edge is null
-        ? Task.FromResult(Results.Json(new { error = "Yetkisiz" }, statusCode: 401))
-        : Handle(() => s.IngestAsync(edge, r, ct));
-});
+    var c = Caller.From(http.User);
+    return Handle(() => s.IngestAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), r, ct));
+}).RequireAuthorization(Policies.Edge);
 
-app.MapGet("/health/live", () => Results.Ok(new { live = true }));
+app.MapGet("/health/live", () => Results.Ok(new { live = true })).AllowAnonymous();
 
 app.Run();
 
-static EdgeKey? Authenticate(HttpContext http, CloudOptions o)
-{
-    var id = http.Request.Headers["X-Edge-Id"].ToString();
-    var key = http.Request.Headers["X-Api-Key"].ToString();
-    var edge = o.Edges.FirstOrDefault(e => e.EdgeId == id);
-    return edge is not null && KeyEquals(key, edge.ApiKey) ? edge : null;
-}
+static string? Ip(HttpContext http) => http.Connection.RemoteIpAddress?.ToString();
 
-static bool KeyEquals(string? given, string expected) =>
-    System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-        System.Text.Encoding.UTF8.GetBytes(given ?? ""), System.Text.Encoding.UTF8.GetBytes(expected));
+/// <summary>Firma yöneticisi yalnız kendi firmasının (platform dışı) kullanıcısını yönetir.</summary>
+static async Task<UserDto> ManageableUserAsync(Caller c, Guid userId, IdentityStore id, CancellationToken ct)
+{
+    var target = await id.FindUserAsync(userId, ct);
+    if (target is null || (!c.IsPlatform && (target.TenantId != c.TenantId || target.Role == Roles.PlatformAdmin)))
+    {
+        throw new CloudRequestException(404, "Kullanıcı bulunamadı.");
+    }
+
+    if (!c.IsPlatform && !Roles.AtLeast(c.Role, target.Role))
+    {
+        throw new CloudRequestException(403, "Bu kullanıcıyı yönetemezsiniz.");
+    }
+
+    return target;
+}
 
 static async Task<IResult> Handle<T>(Func<Task<T>> action)
 {
@@ -107,6 +329,14 @@ static async Task<IResult> Handle<T>(Func<Task<T>> action)
         return Results.Json(new { error = e.Message }, statusCode: e.StatusCode);
     }
 }
+
+public sealed record LoginRequest(string Username, string Password);
+
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+
+public sealed record ResetPasswordRequest(string Password);
+
+public sealed record AddCertificateRequest(string CertificatePem);
 
 /// <summary>Test projesinin WebApplicationFactory ile bu derlemeyi bulabilmesi için işaretçi.</summary>
 public sealed class CloudEntryPoint;

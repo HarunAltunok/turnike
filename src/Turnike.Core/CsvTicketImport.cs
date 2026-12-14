@@ -24,6 +24,9 @@ public sealed record ParsedTicketRow(
 
 public sealed record ImportPreview(IReadOnlyList<ParsedTicketRow> Rows, IReadOnlyList<ImportIssue> Issues, int DataLines)
 {
+    /// <summary>Kaynak biçim ("csv" veya "xlsx"); yayımlanan sürümün kökeni olarak saklanır.</summary>
+    public string Format { get; init; } = "csv";
+
     public int ErrorCount => Issues.Count(i => i.Severity == IssueSeverity.Error);
 
     public int WarningCount => Issues.Count(i => i.Severity == IssueSeverity.Warning);

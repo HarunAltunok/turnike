@@ -1,5 +1,9 @@
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Turnike.Core;
+using Turnike.Core.Security;
 using Turnike.Edge;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -34,18 +38,41 @@ builder.Services.AddHttpClient(CloudSync.HttpClientName, (sp, http) =>
     if (!string.IsNullOrEmpty(o.Cloud.ApiKey))
     {
         http.DefaultRequestHeaders.Add("X-Api-Key", o.Cloud.ApiKey);
+        http.DefaultRequestHeaders.Add("X-Edge-Id", o.EdgeId);
     }
+}).ConfigurePrimaryHttpMessageHandler(sp => CloudHandler.Create(sp.GetRequiredService<IOptions<EdgeOptions>>().Value));
 
-    http.DefaultRequestHeaders.Add("X-Edge-Id", o.EdgeId);
+builder.Services.AddSingleton<LocalSessions>();
+builder.Services.AddAuthentication(LocalAuthHandler.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, LocalAuthHandler>(LocalAuthHandler.SchemeName, null);
+builder.Services.AddAuthorization(a =>
+{
+    a.AddPolicy(Roles.Viewer, p => p.RequireAssertion(c => Roles.AtLeast(c.User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value, Roles.Viewer)));
+    a.AddPolicy(Roles.Operator, p => p.RequireAssertion(c => Roles.AtLeast(c.User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value, Roles.Operator)));
+});
+builder.Services.AddRateLimiter(r =>
+{
+    r.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    r.AddPolicy("login", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "?",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1) }));
 });
 
 var app = builder.Build();
+
+var edgeOptions = app.Services.GetRequiredService<IOptions<EdgeOptions>>().Value;
+if (edgeOptions.RequireKeys && new[] { edgeOptions.DeviceKey, edgeOptions.KioskKey, edgeOptions.AdminKey }.Any(string.IsNullOrEmpty))
+{
+    throw new InvalidOperationException("Edge:DeviceKey, Edge:KioskKey ve Edge:AdminKey dolu olmalı (geliştirmede Edge:RequireKeys=false).");
+}
 
 // Liste, durumlar ve kuyruk yüklenmeden istek kabul edilmez.
 app.Services.GetRequiredService<AccessController>().Initialize();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
 
 var edge = app.Services.GetRequiredService<IOptions<EdgeOptions>>().Value;
 
@@ -69,8 +96,35 @@ app.MapPost("/api/kiosk/tickets", (KioskTicketRequest req, AccessController c, C
         Handle(() => c.IssueKioskTicketAsync(req, ct)))
     .AddEndpointFilter(KeyFilter(edge.KioskKey, "X-Kiosk-Key"));
 
+// ---- Yerel giriş ----
+app.MapPost("/api/auth/login", (LocalLoginRequest r, LocalSessions sessions) =>
+{
+    var result = sessions.Login(r.Username, r.Password);
+    return result is null
+        ? Results.Json(new { error = "Kullanıcı adı veya parola hatalı ya da hesap geçici olarak kilitli." }, statusCode: 401)
+        : Results.Ok(new { token = result.Value.Token, expiresAt = result.Value.Session.ExpiresAt,
+            user = new { username = result.Value.Session.Username, role = result.Value.Session.Role } });
+}).RequireRateLimiting("login");
+
+app.MapPost("/api/auth/logout", (HttpContext http, LocalSessions sessions) =>
+{
+    var h = http.Request.Headers.Authorization.ToString();
+    if (h.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+    {
+        sessions.Logout(h["Bearer ".Length..].Trim());
+    }
+
+    return Results.Ok(new { loggedOut = true });
+});
+
+app.MapGet("/api/auth/me", (HttpContext http) => Results.Ok(new
+{
+    username = http.User.Identity?.Name,
+    role = http.User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value,
+})).RequireAuthorization(Roles.Viewer);
+
 // ---- Yönetim ----
-var admin = app.MapGroup("/api/admin").AddEndpointFilter(KeyFilter(edge.AdminKey, "X-Admin-Key"));
+var admin = app.MapGroup("/api/admin").RequireAuthorization(Roles.Operator);
 
 admin.MapPost("/lists/csv", async (HttpRequest http, bool? activate, AccessController c, CancellationToken ct) =>
 {
@@ -107,7 +161,12 @@ admin.MapPost("/backup", (EdgeStore store, TimeProvider time) =>
 });
 
 // ---- Durum ----
-app.MapGet("/api/status", (AccessController c, CloudSync s) => c.Status() with { Sync = s.Status });
+var status = app.MapGet("/api/status", (AccessController c, CloudSync s) => c.Status() with { Sync = s.Status });
+if (!edge.AllowAnonymousStatus)
+{
+    status.RequireAuthorization(Roles.Viewer);
+}
+
 app.MapGet("/health/live", () => Results.Ok(new { live = true }));
 app.MapGet("/health/ready", (AccessController c) =>
     c.Ready ? Results.Ok(new { ready = true }) : Results.Json(new { ready = false }, statusCode: 503));
@@ -141,6 +200,8 @@ static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<o
 
         return await next(ctx);
     };
+
+public sealed record LocalLoginRequest(string Username, string Password);
 
 /// <summary>Test projesinin WebApplicationFactory ile bu derlemeyi bulabilmesi için işaretçi.</summary>
 public sealed class EdgeEntryPoint;
