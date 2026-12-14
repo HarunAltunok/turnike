@@ -34,6 +34,7 @@ builder.Services.AddSingleton(sp =>
 builder.Services.AddSingleton<CloudDb>();
 builder.Services.AddSingleton<CloudStore>();
 builder.Services.AddSingleton<IdentityStore>();
+builder.Services.AddSingleton<AuthorityStore>();
 
 // ---- Cihaz kimliği: karşılıklı TLS (Master 12.2) ----
 X509Certificate2? deviceCa = null;
@@ -268,7 +269,43 @@ app.MapGet("/api/exhibitions/{exhibitionId}/summary", (string exhibitionId, Http
     Handle(async () => await s.SummaryAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
     .RequireAuthorization(Policies.Viewer);
 
+app.MapGet("/api/exhibitions/{exhibitionId}/authority", (string exhibitionId, HttpContext http, AuthorityStore a, IdentityStore id, CancellationToken ct) =>
+    Handle(async () => await a.ViewAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+// Planlı devir (çevrimiçi): yetki dönem+1 ile yeni kutuya geçer; eski kutu bir sonraki eşitlemede girişte karar üretmeyi bırakır.
+app.MapPost("/api/exhibitions/{exhibitionId}/authority", (string exhibitionId, AssignAuthorityRequest r, HttpContext http, AuthorityStore a,
+    IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    var result = await a.AssignAsync(tenant, exhibitionId, r, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "authority_assigned", exhibitionId, $"edge={r.EdgeId} epoch={result.Epoch} reason={r.Reason}", Ip(http), ct);
+    return result;
+})).RequireAuthorization(Policies.Operator);
+
+app.MapGet("/api/exhibitions/{exhibitionId}/reviews", (string exhibitionId, bool? open, HttpContext http, CloudStore s, IdentityStore id, CancellationToken ct) =>
+    Handle(async () => await s.ReviewsAsync(await Caller.From(http.User).TenantForExhibitionAsync(id, exhibitionId, ct), exhibitionId, open ?? true, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+app.MapPost("/api/exhibitions/{exhibitionId}/reviews/{reviewId:long}/resolve", (string exhibitionId, long reviewId, HttpContext http, CloudStore s,
+    IdentityStore id, CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
+    await s.ResolveReviewAsync(tenant, exhibitionId, reviewId, c.Actor, ct);
+    await id.AuditAsync(tenant, c.Actor, "review_resolved", reviewId.ToString(System.Globalization.CultureInfo.InvariantCulture), null, Ip(http), ct);
+    return new { reviewId, resolved = true };
+})).RequireAuthorization(Policies.Operator);
+
 // ---- Edge cihazları ----
+app.MapPost("/api/edge/exhibitions/{exhibitionId}/authority", (string exhibitionId, AuthorityClaim claim, HttpContext http, AuthorityStore a,
+    CancellationToken ct) =>
+{
+    var c = Caller.From(http.User);
+    return Handle(() => a.ClaimAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), exhibitionId, claim, ct));
+}).RequireAuthorization(Policies.Edge);
+
 app.MapGet("/api/edge/whoami", (HttpContext http) =>
 {
     var c = Caller.From(http.User);

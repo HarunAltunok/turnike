@@ -26,6 +26,7 @@
     <ProjectReference Include="..\..\src\Turnike.Core\Turnike.Core.csproj" />
     <ProjectReference Include="..\..\src\Turnike.Edge\Turnike.Edge.csproj" />
     <ProjectReference Include="..\..\src\Turnike.Cloud\Turnike.Cloud.csproj" />
+    <ProjectReference Include="..\..\src\Turnike.Tool\Turnike.Tool.csproj" />
   </ItemGroup>
 
 </Project>

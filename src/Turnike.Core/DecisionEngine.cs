@@ -9,7 +9,9 @@ public sealed record ScanInput(
     DateTimeOffset Now,
     string NewGrantId,
     bool EdgeReady = true,
-    bool ClockTrusted = true);
+    bool ClockTrusted = true,
+    bool Authoritative = true,
+    bool TakeoverGapUnresolved = false);
 
 /// <summary>
 /// Saf karar motoru (Master 9.1–9.3). Aynı girdi her zaman aynı kararı üretir.
@@ -117,6 +119,12 @@ public static class DecisionEngine
 
     private static Decision EvaluateEntry(ScanInput input)
     {
+        if (!input.Authoritative)
+        {
+            // İki kutu aynı anda giriş izni vermez: yetkisini kaybeden kutu girişte karar üretmez.
+            return Reject(Outcome.Deny, Reason.NotAuthoritative);
+        }
+
         if (!input.EdgeReady)
         {
             return Reject(Outcome.Deny, Reason.NotReady);
@@ -153,6 +161,12 @@ public static class DecisionEngine
         var state = Expire(input.State, input.Now);
         var warnings = new List<Reason>();
         var mode = input.Policy.ReentryMode;
+        if (input.TakeoverGapUnresolved && mode == ReentryMode.Block)
+        {
+            // Yedekten sonraki geçişler bilinmiyor: "içeride" bilgisi eksik olabilir, kesin engel uygulanmaz (Master 15.3 adım 6).
+            mode = ReentryMode.Warn;
+            warnings.Add(Reason.TakeoverGapUnresolved);
+        }
 
         // Açık izin varken yeni bağımsız açma verilmez; bu kural tekrar giriş modundan bağımsızdır
         // (MIMARI-v0.1 §4 "Yan kapıda tekrar okutuldu").
@@ -196,6 +210,11 @@ public static class DecisionEngine
         if (!input.EdgeReady)
         {
             warnings.Add(Reason.NotReady);
+        }
+
+        if (!input.Authoritative)
+        {
+            warnings.Add(Reason.NotAuthoritative);
         }
 
         var ticket = input.Ticket;

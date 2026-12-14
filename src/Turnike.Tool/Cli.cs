@@ -24,6 +24,16 @@ public static class Cli
           cert show <dosya>
               Sertifikanın kimliğini, parmak izini ve geçerlilik süresini gösterir.
 
+          backup keygen --out <dosya>
+              Yedek şifreleme anahtarı (32 bayt, base64). Edge:Backup:EncryptionKeyPath. Kutudan ayrı da saklayın.
+
+          backup verify <yedek> [--key <anahtar>]
+              Yedeği çözer, SQLite bütünlüğünü ve özetini (kutu, dönem, liste, bilet, kuyruk) gösterir.
+
+          backup restore <yedek> --db <hedef.db> --edge-id <yeni-kutu> --confirm-old-isolated [--key <anahtar>] [--epoch N] [--force]
+              Soğuk yedeğe devralma: yeni kimlik ve daha yüksek dönemle geri yükler. Eski kutunun karar yolu
+              kesildiği doğrulanmadan çalışmaz.
+
           hash-password [--iterations N]
               Standart girdiden parolayı okur, PBKDF2 özetini yazar (Edge:Users:N:PasswordHash için).
         """;
@@ -43,6 +53,18 @@ public static class Cli
                     return IssueServer(a, output);
                 case "cert show":
                     return Show(a, output);
+                case "backup keygen":
+                {
+                    var path = a.Required("out");
+                    WriteSecret(path, Convert.ToBase64String(Turnike.Edge.Recovery.BackupCrypto.NewKey()));
+                    output.WriteLine($"Anahtar yazıldı: {path} (kaybolursa şifreli yedekler açılamaz)");
+                    return 0;
+                }
+
+                case "backup verify":
+                    return Verify(a, output);
+                case "backup restore":
+                    return RestoreCmd(a, output);
                 case "hash-password":
                 {
                     var password = (await input.ReadLineAsync())?.TrimEnd('\r', '\n');
@@ -60,7 +82,8 @@ public static class Cli
                     return 2;
             }
         }
-        catch (Exception e) when (e is ArgumentException or IOException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        catch (Exception e) when (e is ArgumentException or IOException or InvalidOperationException or InvalidDataException
+            or System.Security.Cryptography.CryptographicException or FormatException)
         {
             error.WriteLine("Hata: " + e.Message);
             return 1;
@@ -136,6 +159,71 @@ public static class Cli
         return 0;
     }
 
+    private static int Verify(Args a, TextWriter o)
+    {
+        var path = a.Positional(0) ?? throw new ArgumentException("Yedek dosyası gerekli.");
+        var manifestPath = Path.ChangeExtension(path, ".json");
+        if (File.Exists(manifestPath))
+        {
+            var m = Turnike.Core.Json.Deserialize<Turnike.Edge.Recovery.BackupManifest>(File.ReadAllText(manifestPath));
+            var actual = Turnike.Edge.Recovery.BackupInspector.Sha256Of(path);
+            o.WriteLine(string.Equals(actual, m.Sha256, StringComparison.OrdinalIgnoreCase)
+                ? $"Özet eşleşiyor ({m.CreatedAt:u})"
+                : throw new InvalidDataException("Yedek dosyası özetle eşleşmiyor."));
+        }
+
+        var work = Path.Combine(Path.GetTempPath(), "turnike-verify-" + Guid.NewGuid().ToString("N") + ".db");
+        try
+        {
+            if (Turnike.Edge.Recovery.BackupCrypto.IsEncrypted(path))
+            {
+                Turnike.Edge.Recovery.BackupCrypto.Decrypt(path, work,
+                    Turnike.Edge.Recovery.BackupCrypto.LoadKey(a.Optional("key") ?? throw new ArgumentException("Yedek şifreli; --key gerekli.")));
+            }
+            else
+            {
+                File.Copy(path, work);
+            }
+
+            var c = Turnike.Edge.Recovery.BackupInspector.Inspect(work);
+            o.WriteLine($"Bütünlük: {c.QuickCheck}");
+            o.WriteLine($"Kutu: {c.EdgeId}  dönem: {c.Epoch}  etkinlik: {c.ExhibitionId}");
+            o.WriteLine($"Liste sürümü: {c.ListVersion}  bilet: {c.Tickets} (kiosk {c.KioskTickets})  durum: {c.States}  açık izin: {c.OpenGrants}");
+            o.WriteLine($"Kuyruk: son sıra {c.OutboxMaxSeq}, gönderilmemiş {c.OutboxPending}, son olay {c.LastEventAt:u}");
+            return string.Equals(c.QuickCheck, "ok", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+        }
+        finally
+        {
+            if (File.Exists(work))
+            {
+                File.Delete(work);
+            }
+        }
+    }
+
+    private static int RestoreCmd(Args a, TextWriter o)
+    {
+        var r = Turnike.Edge.Recovery.Restore.Run(new Turnike.Edge.Recovery.RestoreRequest(
+            a.Positional(0) ?? throw new ArgumentException("Yedek dosyası gerekli."),
+            a.Required("db"),
+            a.Required("edge-id"),
+            a.Optional("key"),
+            a.Optional("epoch") is { } e ? int.Parse(e, System.Globalization.CultureInfo.InvariantCulture) : null,
+            a.Optional("confirm-old-isolated") == "true",
+            a.Optional("force") == "true"), TimeProvider.System);
+        o.WriteLine($"Geri yüklendi: {r.TargetDatabasePath}");
+        o.WriteLine($"Devralınan: {r.FromEdgeId} (dönem {r.FromEpoch}) → {r.NewEdgeId} (dönem {r.NewEpoch})");
+        o.WriteLine($"Bilet {r.Contents.Tickets} (kiosk {r.Contents.KioskTickets}), gönderilmemiş olay {r.Contents.OutboxPending}, son olay {r.Contents.LastEventAt:u}");
+        if (r.ReplacedFile is not null)
+        {
+            o.WriteLine($"Önceki veritabanı kenara alındı: {r.ReplacedFile}");
+        }
+
+        o.WriteLine("Son yedekten sonraki kayıtlar bu kutuda yok. Bulut ve bağımsız kayıtlarla karşılaştırıp panelden boşluğu onaylayana kadar");
+        o.WriteLine("kesin tekrar engeli (Block) uyarıya düşer. Edge'i yeni kimlikle (Edge:EdgeId) ve kendi sertifikasıyla başlatın.");
+        return 0;
+    }
+
     private static X509Certificate2 LoadCa(string dir) =>
         DeviceCertificates.Load(Path.Combine(dir, "ca.crt.pem"), null, Path.Combine(dir, "ca.key.pem"));
 
@@ -186,7 +274,7 @@ public static class Cli
             }
 
             var two = words.Count >= 2 ? words[0] + " " + words[1] : null;
-            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "takeover prepare")
+            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen")
             {
                 Command = two;
                 _positional.AddRange(words.Skip(2));

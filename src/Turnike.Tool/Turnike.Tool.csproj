@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Turnike.Core\Turnike.Core.csproj" />
+    <ProjectReference Include="..\Turnike.Edge\Turnike.Edge.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

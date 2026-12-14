@@ -128,11 +128,13 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
 
     private readonly PostgresDatabase _db;
     private readonly Dictionary<string, string?> _extra;
+    private readonly TimeProvider? _time;
 
-    public CloudHost(PostgresDatabase db, Dictionary<string, string?>? extra = null)
+    public CloudHost(PostgresDatabase db, Dictionary<string, string?>? extra = null, TimeProvider? time = null)
     {
         _db = db;
         _extra = extra ?? [];
+        _time = time;
     }
 
     public PostgresDatabase Database => _db;
@@ -177,6 +179,15 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
             {
                 builder.UseSetting(k, v);
             }
+        }
+
+        if (_time is not null)
+        {
+            builder.ConfigureServices(s =>
+            {
+                s.RemoveAll<TimeProvider>();
+                s.AddSingleton(_time);
+            });
         }
     }
 

@@ -39,7 +39,15 @@ public sealed record AttemptRow(
     string ResponseJson,
     DateTimeOffset CreatedAt);
 
-public sealed record StoredOutbox(long Seq, string EventId, string Type, DateTimeOffset OccurredAt, string Payload);
+/// <summary>
+/// Gönderilmeyi bekleyen olay. <see cref="Seq"/> yerel satır numarasıdır; bulut kimliği (<see cref="EdgeId"/>,
+/// <see cref="Epoch"/>, <see cref="StreamSeq"/>) olay yazılırken sabitlenir. Devralan kutu eski kutunun olaylarını
+/// özgün kimlikleriyle gönderir (Master 15.3 adım 5).
+/// </summary>
+public sealed record StoredOutbox(long Seq, string EventId, string Type, DateTimeOffset OccurredAt, string Payload, string EdgeId, int Epoch, long StreamSeq);
+
+/// <summary>Kutu kimliği ve yetki durumu (meta tablosunda).</summary>
+public sealed record StoredIdentity(string? EdgeId, int Epoch, string? Fence, string? TakeoverFrom, DateTimeOffset? TakeoverAt, bool GapUnresolved);
 
 public sealed record LoadedState(
     string? ExhibitionId,
@@ -95,6 +103,127 @@ public sealed class EdgeStore : IDisposable
         Exec(_write, "PRAGMA foreign_keys=ON;");
         Exec(_write, "PRAGMA busy_timeout=5000;");
         CreateSchema();
+        Migrate();
+    }
+
+    /// <summary>Şema sürümü (PRAGMA user_version). 2: olay akış kimliği olaya yazılır.</summary>
+    public const int SchemaVersion = 2;
+
+    private string? _streamEdge;
+    private int _streamEpoch;
+
+    /// <summary>Yeni olayların yazılacağı akış. Kimlik bağlanmadan olay yazılamaz.</summary>
+    public (string? EdgeId, int Epoch) Stream => (_streamEdge, _streamEpoch);
+
+    private void Migrate()
+    {
+        using var v = _write.CreateCommand();
+        v.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(v.ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (version < 2)
+        {
+            using var tx = _write.BeginTransaction();
+            var cols = new HashSet<string>(StringComparer.Ordinal);
+            using (var c = _write.CreateCommand())
+            {
+                c.Transaction = tx;
+                c.CommandText = "SELECT name FROM pragma_table_info('outbox')";
+                using var r = c.ExecuteReader();
+                while (r.Read())
+                {
+                    cols.Add(r.GetString(0));
+                }
+            }
+
+            if (!cols.Contains("edge_id"))
+            {
+                Cmd(tx, "ALTER TABLE outbox ADD COLUMN edge_id TEXT");
+                Cmd(tx, "ALTER TABLE outbox ADD COLUMN epoch INTEGER");
+                Cmd(tx, "ALTER TABLE outbox ADD COLUMN stream_seq INTEGER");
+            }
+
+            Cmd(tx, "CREATE UNIQUE INDEX IF NOT EXISTS ux_outbox_stream ON outbox(edge_id, epoch, stream_seq) WHERE edge_id IS NOT NULL");
+            Cmd(tx, "PRAGMA user_version = 2");
+            tx.Commit();
+        }
+    }
+
+    public StoredIdentity ReadIdentity()
+    {
+        var meta = ReadMeta(_write);
+        return new StoredIdentity(
+            meta.GetValueOrDefault("edge_id"),
+            meta.TryGetValue("epoch", out var e) ? int.Parse(e, CultureInfo.InvariantCulture) : 0,
+            meta.GetValueOrDefault("fence"),
+            meta.GetValueOrDefault("takeover_from"),
+            meta.TryGetValue("takeover_at", out var t) ? DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(t, CultureInfo.InvariantCulture)) : null,
+            meta.GetValueOrDefault("gap_unresolved") == "1");
+    }
+
+    /// <summary>
+    /// Kutu kimliğini bağlar. İlk açılışta yapılandırmadaki kimlik ve dönem yazılır; önceki sürümden kalan kimliksiz
+    /// olaylar bu akışa, yerel sıralarıyla atanır. Sonraki açılışlarda veritabanındaki dönem geçerlidir.
+    /// </summary>
+    public StoredIdentity BindIdentity(string edgeId, int initialEpoch)
+    {
+        var current = ReadIdentity();
+        if (current.EdgeId is null)
+        {
+            using var tx = _write.BeginTransaction();
+            UpsertMeta(tx, "edge_id", edgeId);
+            UpsertMeta(tx, "epoch", Math.Max(1, initialEpoch).ToString(CultureInfo.InvariantCulture));
+            Cmd(tx, "UPDATE outbox SET edge_id=$e, epoch=$p, stream_seq=seq WHERE edge_id IS NULL",
+                ("$e", edgeId), ("$p", Math.Max(1, initialEpoch)));
+            tx.Commit();
+            current = ReadIdentity();
+        }
+
+        if (current.EdgeId == edgeId)
+        {
+            _streamEdge = edgeId;
+            _streamEpoch = current.Epoch;
+        }
+
+        return current;
+    }
+
+    /// <summary>Yeni yetki dönemine geçiş: sonraki olaylar (kimlik, yeni dönem, 1'den başlayan sıra) akışına yazılır.</summary>
+    public void AdoptEpoch(int epoch)
+    {
+        using var tx = _write.BeginTransaction();
+        UpsertMeta(tx, "epoch", epoch.ToString(CultureInfo.InvariantCulture));
+        DeleteMeta(tx, "fence");
+        tx.Commit();
+        _streamEpoch = epoch;
+    }
+
+    public void SetMeta(string key, string? value)
+    {
+        using var tx = _write.BeginTransaction();
+        if (value is null)
+        {
+            DeleteMeta(tx, key);
+        }
+        else
+        {
+            UpsertMeta(tx, key, value);
+        }
+
+        tx.Commit();
+    }
+
+    private static Dictionary<string, string> ReadMeta(SqliteConnection conn)
+    {
+        var meta = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT key, value FROM meta";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            meta[r.GetString(0)] = r.GetString(1);
+        }
+
+        return meta;
     }
 
     public string QuickCheck()
@@ -426,8 +555,19 @@ public sealed class EdgeStore : IDisposable
 
         public long Outbox(OutboxEvent e)
         {
-            _store.Cmd(_tx, "INSERT INTO outbox(event_id, type, occurred_ms, payload) VALUES($e,$t,$o,$p)",
-                ("$e", e.EventId), ("$t", e.Type), ("$o", e.OccurredAt.ToUnixTimeMilliseconds()), ("$p", e.Payload));
+            var (edge, epoch) = _store.Stream;
+            if (edge is null)
+            {
+                throw new InvalidOperationException("Kutu kimliği bağlanmadan olay yazılamaz.");
+            }
+
+            _store.Cmd(_tx, """
+                INSERT INTO outbox(event_id, type, occurred_ms, payload, edge_id, epoch, stream_seq)
+                VALUES($e,$t,$o,$p,$edge,$epoch,
+                    (SELECT COALESCE(MAX(stream_seq),0)+1 FROM outbox WHERE edge_id=$edge AND epoch=$epoch))
+                """,
+                ("$e", e.EventId), ("$t", e.Type), ("$o", e.OccurredAt.ToUnixTimeMilliseconds()), ("$p", e.Payload),
+                ("$edge", edge), ("$epoch", epoch));
             using var cmd = _store._write.CreateCommand();
             cmd.Transaction = _tx;
             cmd.CommandText = "SELECT last_insert_rowid()";
@@ -445,14 +585,14 @@ public sealed class EdgeStore : IDisposable
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT seq, event_id, type, occurred_ms, payload FROM outbox WHERE status = 0 ORDER BY seq LIMIT $n";
+        cmd.CommandText = "SELECT seq, event_id, type, occurred_ms, payload, edge_id, epoch, stream_seq FROM outbox WHERE status = 0 ORDER BY seq LIMIT $n";
         cmd.Parameters.AddWithValue("$n", limit);
         using var r = cmd.ExecuteReader();
         var list = new List<StoredOutbox>();
         while (r.Read())
         {
             list.Add(new StoredOutbox(r.GetInt64(0), r.GetString(1), r.GetString(2),
-                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)), r.GetString(4)));
+                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)), r.GetString(4), r.GetString(5), r.GetInt32(6), r.GetInt64(7)));
         }
 
         return list;
@@ -492,12 +632,18 @@ public sealed class EdgeStore : IDisposable
     /// </summary>
     public void BackupTo(string path)
     {
+        // Kaynak ayrı bağlantı: yazma bağlantısı karar kilidi altında kullanılır ve iş parçacığı güvenli değildir.
+        // WAL'da okuyucu bağlantı tutarlı bir anlık görüntü verir; yedekleme kararları durdurmaz.
+        using var source = new SqliteConnection(_connectionString);
+        source.Open();
         using var dest = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         dest.Open();
-        _write.BackupDatabase(dest);
+        source.BackupDatabase(dest);
     }
 
     // ---------- Yardımcılar ----------
+
+    private void DeleteMeta(SqliteTransaction tx, string key) => Cmd(tx, "DELETE FROM meta WHERE key=$k", ("$k", key));
 
     private void UpsertMeta(SqliteTransaction tx, string key, string value) =>
         Cmd(tx, "INSERT INTO meta(key, value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("$k", key), ("$v", value));
