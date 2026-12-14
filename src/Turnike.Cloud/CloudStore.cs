@@ -604,12 +604,15 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
             case EventTypes.GrantCancelled:
             {
                 if (p.TryGetProperty("attemptId", out var a) && a.ValueKind == JsonValueKind.String
-                    && p.GetProperty("cause").GetString() == "deadline_exceeded")
+                    && p.GetProperty("cause").GetString() is "deadline_exceeded" or "command_not_applied")
                 {
+                    // İzin kapıya ulaşmadı: karar sayımı Edge'deki son halle aynı olsun.
                     await using var cmd = new NpgsqlCommand(
-                        "UPDATE decisions SET outcome='Deny', reason='DeadlineExceeded' WHERE exhibition_id=$1 AND attempt_id=$2", conn, tx);
+                        "UPDATE decisions SET outcome='Deny', reason=$3 WHERE exhibition_id=$1 AND attempt_id=$2", conn, tx);
                     cmd.Parameters.AddWithValue(e.ExhibitionId);
                     cmd.Parameters.AddWithValue(a.GetString()!);
+                    cmd.Parameters.AddWithValue(p.GetProperty("cause").GetString() == "deadline_exceeded"
+                        ? nameof(Reason.DeadlineExceeded) : nameof(Reason.GateCommandFailed));
                     await cmd.ExecuteNonQueryAsync(ct);
                 }
 

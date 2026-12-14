@@ -174,6 +174,19 @@ public sealed class CloudTests : IAsyncLifetime
     }
 
     [SkippableFact]
+    public async Task Gate_command_not_applied_turns_the_allow_into_a_deny_in_cloud_counts()
+    {
+        await IngestAsync("edge-1",
+            Ev(1, payload: "{\"attemptId\":\"A\",\"laneId\":\"G1\",\"direction\":\"Entry\",\"ticketId\":\"T1\",\"outcome\":\"Allow\",\"reason\":\"Allowed\"}"),
+            Ev(2, EventTypes.GateCommand, payload: "{\"attemptId\":\"A1\",\"outcome\":\"NotApplied\"}"),
+            Ev(3, EventTypes.GrantCancelled, payload: "{\"grantId\":\"g\",\"ticketId\":\"T1\",\"attemptId\":\"A1\",\"cause\":\"command_not_applied\",\"state\":null}"));
+        var s = await Cloud.SummaryAsync("expo-1");
+        var d = Assert.Single(s.Decisions);
+        Assert.Equal(("Deny", "GateCommandFailed", 1), (d.Outcome, d.Reason, d.Count));
+        Assert.Equal(3, s.Edges.Single().ContiguousSeq);
+    }
+
+    [SkippableFact]
     public async Task Malformed_event_is_rejected_without_blocking_the_rest_of_the_batch()
     {
         var bad = Ev(1, payload: "{not json");

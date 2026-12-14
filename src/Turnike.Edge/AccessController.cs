@@ -234,7 +234,9 @@ public sealed class AccessController
 
     // ---------------------------------------------------------------- Okutma
 
-    public async Task<ScanResponse> ScanAsync(string laneId, ScanRequest request, long arrivalTimestamp, CancellationToken ct = default)
+    /// <param name="deadlineMs">Cihazın bildirdiği bekleme sınırından türetilmiş bütçe; hattın sınırından büyükse hattınki geçerlidir.</param>
+    public async Task<ScanResponse> ScanAsync(string laneId, ScanRequest request, long arrivalTimestamp, CancellationToken ct = default,
+        int? deadlineMs = null)
     {
         if (!_lanes.TryGetValue(laneId, out var lane))
         {
@@ -256,7 +258,8 @@ public sealed class AccessController
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var response = ScanLocked(lane, laneOpt, request.RequestId, request.Code, codeHash, arrivalTimestamp);
+            var budget = Math.Max(1, Math.Min(laneOpt.DeadlineMs, deadlineMs ?? int.MaxValue));
+            var response = ScanLocked(lane, laneOpt, request.RequestId, request.Code, codeHash, arrivalTimestamp, budget);
             Metrics.Record(_time.GetElapsedTime(arrivalTimestamp));
             return response;
         }
@@ -266,7 +269,7 @@ public sealed class AccessController
         }
     }
 
-    private ScanResponse ScanLocked(Lane lane, LaneOptions laneOpt, string requestId, string code, string codeHash, long arrivalTs)
+    private ScanResponse ScanLocked(Lane lane, LaneOptions laneOpt, string requestId, string code, string codeHash, long arrivalTs, int budgetMs)
     {
         var now = _time.GetUtcNow();
 
@@ -295,7 +298,7 @@ public sealed class AccessController
             Authoritative: _fence is null, TakeoverGapUnresolved: _gapUnresolved));
 
         // Süre bütçesi: kalıcı yazmadan önce aşılmışsa izin üretme.
-        var deadline = TimeSpan.FromMilliseconds(laneOpt.DeadlineMs);
+        var deadline = TimeSpan.FromMilliseconds(budgetMs);
         if (decision.OpensGate && _time.GetElapsedTime(arrivalTs) > deadline)
         {
             decision = new Decision(Outcome.Deny, Reason.DeadlineExceeded, decision.Warnings,
@@ -387,25 +390,125 @@ public sealed class AccessController
         // Kalıcı yazma sırasında süre dolduysa açma gönderilmez; teslim edilmediği ayrı kayda bağlanır (Master 9.1 adım 8).
         if (decision.OpensGate && _time.GetElapsedTime(arrivalTs) > deadline)
         {
-            return UndoAfterDeadline(lane, requestId, ticket, before, decision, newGrant, response, now);
+            return UndoGrant(lane, requestId, ticket, before, decision.NewState, newGrant, response, now,
+                "deadline_exceeded", Reason.DeadlineExceeded, "Süre doldu, tekrar okutun");
+        }
+
+        // Ayrı kapı komutu olan hatta karar henüz uygulanmadı; komut sonucu gelene kadar geri alma bilgisi tutulur.
+        if (decision.OpensGate && laneOpt.Command is not null)
+        {
+            PruneUndoable(now);
+            _undoable[attemptId] = new Undoable(lane, requestId, ticket, before, decision.NewState, newGrant, response, now);
         }
 
         return response;
     }
 
-    private ScanResponse UndoAfterDeadline(Lane lane, string requestId, Ticket? ticket, TicketState before, Decision decision,
-        GrantRow? grant, ScanResponse original, DateTimeOffset now)
+    private sealed record Undoable(Lane Lane, string RequestId, Ticket? Ticket, TicketState Before, TicketState? After, GrantRow? Grant,
+        ScanResponse Response, DateTimeOffset At);
+
+    private readonly Dictionary<string, Undoable> _undoable = new(StringComparer.Ordinal);
+
+    private void PruneUndoable(DateTimeOffset now)
     {
-        var late = original with { Open = false, Outcome = Outcome.Deny, Reason = Reason.DeadlineExceeded, Message = "Süre doldu, tekrar okutun" };
+        if (_undoable.Count < 256)
+        {
+            return;
+        }
+
+        foreach (var k in _undoable.Where(kv => now - kv.Value.At > TimeSpan.FromMinutes(1)).Select(kv => kv.Key).ToList())
+        {
+            _undoable.Remove(k);
+        }
+    }
+
+    /// <summary>
+    /// Ayrı kapı komutunun sonucunu kaydeder. Komut uygulanmadıysa (cihaz reddetti, bağlanılamadı, bütçe doldu) izin geri
+    /// alınır: kapı açılmadığı kesindir, bilet önceki durumuna döner. Sonuç bilinmiyorsa izin yerinde kalır (kapı açılmış
+    /// olabilir) ve olay incelemeye düşer. Yanıt cihaza gidecek son halidir.
+    /// </summary>
+    public async Task<ScanResponse> ResolveCommandAsync(ScanResponse response, Devices.CommandResult result, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_undoable.Remove(response.AttemptId, out var u))
+            {
+                return response;
+            }
+
+            var now = _time.GetUtcNow();
+            var record = new
+            {
+                attemptId = response.AttemptId,
+                grantId = response.GrantId,
+                laneId = u.Lane.LaneId,
+                outcome = result.Outcome.ToString(),
+                statusCode = result.StatusCode,
+                error = result.Error,
+                attempts = result.Attempts,
+                elapsedMs = Math.Round(result.ElapsedMs, 1),
+            };
+
+            switch (result.Outcome)
+            {
+                case Devices.CommandOutcome.Delivered:
+                    TryPersist(b => b.Outbox(Event(EventTypes.GateCommand, now, record)));
+                    return response;
+
+                case Devices.CommandOutcome.Unknown:
+                {
+                    var unknown = response with { Message = "Kapı komutu teyit edilemedi, görevli kontrol etsin" };
+                    TryPersist(b =>
+                    {
+                        b.UpdateAttempt(u.Lane.LaneId, u.RequestId, response.Outcome.ToString(), response.Reason.ToString(), Json.Serialize(unknown));
+                        b.Outbox(Event(EventTypes.GateCommand, now, record));
+                    });
+                    return unknown;
+                }
+
+                default:
+                {
+                    // Karar sonrası bilet başka bir işlemle değiştiyse durum geri alınmaz (yalnız izin kapanır).
+                    var current = u.Ticket is null ? null : _states.GetValueOrDefault(u.Ticket.TicketId);
+                    var after = u.After is not null && ReferenceEquals(current, u.After) ? u.After : null;
+                    TryPersist(b => b.Outbox(Event(EventTypes.GateCommand, now, record)));
+                    return UndoGrant(u.Lane, u.RequestId, u.Ticket, u.Before, after, u.Grant, response, now,
+                        "command_not_applied", Reason.GateCommandFailed, "Kapı açılamadı, tekrar okutun");
+                }
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private void TryPersist(Action<EdgeStore.WriteBatch> write)
+    {
+        try
+        {
+            _store.Write(write);
+        }
+        catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            MarkStorageFailed(e);
+        }
+    }
+
+    private ScanResponse UndoGrant(Lane lane, string requestId, Ticket? ticket, TicketState before, TicketState? after,
+        GrantRow? grant, ScanResponse original, DateTimeOffset now, string cause, Reason reason, string message)
+    {
+        var late = original with { Open = false, Outcome = Outcome.Deny, Reason = reason, Message = message };
         var anchor = DecisionEngine.Expire(before, now);
-        TicketState? undone = ticket is not null && decision.NewState is not null
-            ? DecisionEngine.UndoUndeliveredGrant(anchor, decision.NewState)
+        TicketState? undone = ticket is not null && after is not null
+            ? DecisionEngine.UndoUndeliveredGrant(anchor, after)
             : null;
         try
         {
             _store.Write(b =>
             {
-                b.UpdateAttempt(lane.LaneId, requestId, Outcome.Deny.ToString(), Reason.DeadlineExceeded.ToString(), Json.Serialize(late));
+                b.UpdateAttempt(lane.LaneId, requestId, Outcome.Deny.ToString(), reason.ToString(), Json.Serialize(late));
                 if (grant is not null)
                 {
                     b.GrantStatus(grant.GrantId, GrantStatus.Undelivered);
@@ -414,7 +517,7 @@ public sealed class AccessController
                         grantId = grant.GrantId,
                         ticketId = grant.TicketId,
                         attemptId = original.AttemptId,
-                        cause = "deadline_exceeded",
+                        cause,
                         state = undone is null ? null : TicketStateDto.From(undone),
                     }));
                 }
@@ -442,8 +545,8 @@ public sealed class AccessController
             _states[ticket!.TicketId] = undone;
         }
 
-        Uncount(Outcome.Allow, Reason.Allowed);
-        Count(Outcome.Deny, Reason.DeadlineExceeded);
+        Uncount(original.Outcome, original.Reason);
+        Count(Outcome.Deny, reason);
         return late;
     }
 
@@ -1329,6 +1432,8 @@ public sealed record EdgeStatus(
     public AuthorityStatus? Authority { get; init; }
 
     public Recovery.BackupStatus? Backup { get; init; }
+
+    public IReadOnlyList<Devices.LaneDeviceStatus>? Devices { get; init; }
 }
 
 public sealed record FenceInfo(string HolderEdgeId, int HolderEpoch, DateTimeOffset At, string Source);

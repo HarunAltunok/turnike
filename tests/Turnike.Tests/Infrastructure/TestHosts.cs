@@ -433,6 +433,8 @@ public sealed class EdgeConfig
             s[$"Edge:Lanes:{i}:Sensor"] = l.Sensor.ToString();
             s[$"Edge:Lanes:{i}:DeadlineMs"] = l.DeadlineMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
             s[$"Edge:Lanes:{i}:ReplayOpensGate"] = l.ReplayOpensGate.ToString();
+            // Yük benzetimleri bir hatta saniyede binlerce okutma yollar; hız sınırı ayrıca sınanır.
+            s.TryAdd($"Edge:Lanes:{i}:MaxRequestsPerSecond", "1000000");
         }
 
         return s;
