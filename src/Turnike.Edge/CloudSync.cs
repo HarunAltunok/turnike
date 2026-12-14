@@ -36,6 +36,25 @@ public sealed class CloudSync(
 
     private readonly EdgeOptions _options = options.Value;
     private readonly SemaphoreSlim _single = new(1, 1);
+    private readonly SemaphoreSlim _wake = new(0, 1);
+
+    /// <summary>Bekleyen döngüyü hemen uyandırır (ör. MQTT ile "değişiklik var" haberi). Birden çok çağrı tek tura iner.</summary>
+    public void Wake()
+    {
+        try
+        {
+            if (_wake.CurrentCount == 0)
+            {
+                _wake.Release();
+            }
+        }
+        catch (SemaphoreFullException)
+        {
+        }
+    }
+
+    /// <summary>Süre dolana veya <see cref="Wake"/> çağrılana kadar bekler.</summary>
+    public Task<bool> WaitAsync(TimeSpan delay, CancellationToken ct) => _wake.WaitAsync(delay, ct);
     private SyncStatus _status = new(!string.IsNullOrEmpty(options.Value.Cloud.BaseUrl), null, null, null, null, 0, 0);
 
     public SyncStatus Status => _status;
@@ -232,9 +251,9 @@ public sealed class CloudSyncService(CloudSync sync, IOptions<EdgeOptions> optio
             delay += Random.Shared.Next(0, Math.Max(1, delay / 5));
             try
             {
-                await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+                await sync.WaitAsync(TimeSpan.FromMilliseconds(delay), stoppingToken).ConfigureAwait(false);
             }
-            catch (TaskCanceledException)
+            catch (OperationCanceledException)
             {
                 return;
             }

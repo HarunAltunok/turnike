@@ -31,6 +31,9 @@ public sealed class CloudOptions
     public IntegrationOptions Integration { get; set; } = new();
 
     public WebhookOptions Webhooks { get; set; } = new();
+
+    /// <summary>İsteğe bağlı MQTT: Edge'lere "değişiklik var" haberi, Edge/cihaz telemetrisi. HTTPS asıl kaynak kalır.</summary>
+    public Turnike.Core.Messaging.MqttOptions Mqtt { get; set; } = new();
 }
 
 public sealed class EdgeSeed

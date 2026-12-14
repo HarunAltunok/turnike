@@ -215,6 +215,12 @@ function Reviews({ ctx }: { ctx: Ctx }) {
   );
 }
 
+type Telemetry = {
+  mqtt: { enabled: boolean; connected: boolean; rejected: number };
+  edges: { edgeId: string; online: boolean | null; receivedAt: string | null;
+    telemetry: { ready: boolean; listVersion: number; outboxPending: number; latencyP95Ms: number } | null }[];
+};
+
 function FieldTab({ ctx }: { ctx: Ctx }) {
   const now = useNow(5000);
   const d = useResource((s) => ctx.api.get<Distribution>(`/api/exhibitions/${enc(ctx.exhibition)}/distribution`, s),
@@ -223,9 +229,34 @@ function FieldTab({ ctx }: { ctx: Ctx }) {
     [ctx.api, ctx.exhibition, ctx.rev.authority]);
   const [edgeId, setEdgeId] = useState("");
   const [reason, setReason] = useState("");
+  const tel = useResource((s) => ctx.api.get<Telemetry>(`/api/telemetry${ctx.tq ? `?${ctx.tq}` : ""}`, s), [ctx.api, ctx.tq], 10_000);
 
   return (
     <>
+      {tel.data?.mqtt.enabled && (
+        <section>
+          <h2>Kutu telemetrisi (MQTT)</h2>
+          <p className="note">Kutuların düzenli sağlık özeti. Asıl veri HTTPS ile gelir; bu tablo yalnız hızlı bakış içindir.</p>
+          {!tel.data.mqtt.connected && <p className="warn">Bulut MQTT aracısına bağlı değil.</p>}
+          <table>
+            <thead><tr><th>Edge</th><th>Durum</th><th>Son telemetri</th><th>Girişe hazır</th><th className="num">Liste</th><th className="num">Bekleyen olay</th><th className="num">p95</th></tr></thead>
+            <tbody>
+              {tel.data.edges.length === 0 && <Empty cols={7} text="Henüz telemetri yok" />}
+              {tel.data.edges.map((e) => (
+                <tr key={e.edgeId}>
+                  <td><strong>{e.edgeId}</strong></td>
+                  <td className={e.online ? "ok-text" : "bad"}>{e.online === null ? "—" : e.online ? "Çevrimiçi" : "Çevrimdışı"}</td>
+                  <td>{ago(e.receivedAt, now)}</td>
+                  <td className={e.telemetry && !e.telemetry.ready ? "bad" : ""}>{e.telemetry ? (e.telemetry.ready ? "Evet" : "Hayır") : "—"}</td>
+                  <td className="num">{e.telemetry?.listVersion ?? "—"}</td>
+                  <td className="num">{e.telemetry?.outboxPending ?? "—"}</td>
+                  <td className="num">{e.telemetry ? `${e.telemetry.latencyP95Ms} ms` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
       <section>
         <h2>Liste dağıtımı</h2>
         <ErrorNote error={d.error} />

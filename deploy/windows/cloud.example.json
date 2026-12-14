@@ -33,6 +33,14 @@
     },
     "Webhooks": {
       "SecretKeyPath": "C:\\ProgramData\\Turnike\\cloud\\webhook.key"
+    },
+    "Mqtt": {
+      "Enabled": false,
+      "Host": "mqtt.example.com",
+      "Port": 8883,
+      "UseTls": true,
+      "Username": "turnike-cloud",
+      "PasswordFile": "C:\\ProgramData\\Turnike\\mqtt.pass"
     }
   }
 }

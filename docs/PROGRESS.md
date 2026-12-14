@@ -115,6 +115,24 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
   işlenen olayı atlamaz; eksik akışlar raporlanır. Webhook: işlemsel giden kutusu, HMAC-SHA256 imza (zaman bağlı,
   anahtar yenilemede çift imza), artan aralıkla tekrar, kalıcı hata/ölü durumları, yeniden teslim, gizli anahtar
   veritabanında şifreli, SSRF koruması (bağlantı anında adres denetimi), saklama temizliği.
+- **Panel (Master 6.4, 14.1)**: tek uygulama hem Edge'de hem bulutta sunulur (`/health/live` hangisi olduğunu söyler).
+  Bulut: giriş, firma/etkinlik seçimi, SignalR canlı özet (bağlantı yoksa yoklamaya düşer, "eski veri" uyarısı),
+  liste yükleme (önce kontrol, sonra onay; eksik biletleri iptal ayrıca seçilir), bilet arama/iptal (QR kodu hiç
+  gösterilmez, yalnız son 4 karakter), inceleme kuyruğu, dağıtım ve karar yetkisi devri, kapanış raporu (yerel gün,
+  hat, yön, ret gerekçeleri, eksik sıra uyarısı) ve Excel indirme (kodlar metin, formül gibi başlayan değer etkisiz,
+  her indirme denetim kaydında), entegrasyon anahtarları ve webhook teslimatları, kullanıcı/cihaz, denetim kaydı,
+  platform ekranı. Edge: yerel giriş, eşitleme, yedek, saat onayı, devralma boşluğu onayı, yerel liste yükleme.
+  Gerçek bulut + Edge üzerinde tarayıcıyla denendi (canlı güncelleme sayfa yenilemeden geldi).
+- **HTTP okuyucu adaptörü (Master 10)**: hat anahtarı, hat başına hız ve gövde sınırı, cihaz bekleme sınırına göre
+  bütçe, basit okuyucu profili ve kimliksiz cihazlarda kısa pencereli tekrar bastırma, ayrı kapı komutu (yalnız
+  bağlantı kurulamazsa yeniden dener, belirsizlikte asla yeniden göndermez, uygulanmayan izin geri alınır). Hat
+  sağlığı durumda. Ayrıntı: DEVICES.md.
+- **MQTT (isteğe bağlı)**: bulut → kutu "değişiklik var" haberi (kutu HTTPS ile hemen eşitler), kutu telemetrisi ve
+  çevrimiçi işareti, konu/firma doğrulaması, geliştirme için Mosquitto. HTTPS asıl kaynak. Ayrıntı: MQTT.md.
+  Bu iş sırasında bulunan hata düzeltildi: her eşitlemedeki olağan yetki teyidi de "değişti" bildirimi üretiyordu;
+  MQTT ile birleşince kutular sonsuz eşitleme döngüsüne girerdi. Artık yalnız gerçek yetki değişikliği bildirilir.
+- **Küçük düzeltmeler**: geliştirme ayarlarındaki ilk yönetici parolası kendi parola kuralına takılıp bulutu
+  başlatmıyordu; karar olayında `reason` yoksa veri kabulü 500 veriyordu (artık "Unspecified").
 
 ### Belgelerden sapmalar (Tur 2)
 
@@ -127,8 +145,18 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 6. **Geçiş olaylarının kabul sırası** firma başına tek sayaç satırıyla verilir; aynı firmanın eşzamanlı veri kabulleri
    yalnız son adımda (sayaç güncellemesi → commit) sıralanır.
 
+7. **Edge paneli canlı bağlantı kullanmaz**; yerel ağda 2 sn yoklama yeterli ve daha basit (Master 6.4 SignalR'ı bulut
+   ekranı için tanımlar).
+8. **Hat tanımları panelden düzenlenmez**; kutunun yapılandırma dosyasındadır (servis yeniden başlatılır). Saha
+   sırasında hat değişikliği nadir ve kontrollü olmalı.
+9. **MQTT telemetrisi bulutta bellekte**; kalıcı rapor verisi değildir. Birden çok bulut örneğinde her örnek kendi
+   aboneliğinden görünüm kurar.
+10. **Basit okuyucu profilinde tekrar bastırma** gerçek ikinci okutmayı da yutabilir (pencere 1,5 sn); bilinen sınırlama.
+
 ### Doğrulanmayanlar (Tur 2)
 
 - Gerçek systemd altında `install.sh`, gerçek Windows'ta servis kurulumu, ARM paketinin gerçek cihazda çalışması.
 - Gerçek bir kayıt firmasının sistemiyle uçtan uca deneme ve sağlayıcıya özgü alan eşleme.
 - İnternete açık bulutta webhook SSRF korumasının gerçek DNS ile davranışı (testler döngü adresiyle, koruma kapalı).
+- Gerçek okuyucu ve röle denetleyicisiyle HTTP adaptörü; gerçek Mosquitto ile TLS + ACL.
+- Panelin mobil/tablet görünümü ve ekran okuyucu erişilebilirliği ayrıca denenmedi.

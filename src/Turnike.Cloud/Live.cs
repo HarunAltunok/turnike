@@ -58,7 +58,7 @@ public static class LiveKinds
 /// Bildirimleri etkinlik başına kısa pencerede birleştirir (yoğun saatte saniyede yüzlerce olay tek bildirim olur).
 /// Gönderim hatası işlemi etkilemez.
 /// </summary>
-public sealed class LiveNotifier(IHubContext<LiveHub> hub, ILogger<LiveNotifier> log)
+public sealed class LiveNotifier(IHubContext<LiveHub> hub, ILogger<LiveNotifier> log, MqttBridge? mqtt = null)
 {
     public static readonly TimeSpan Window = TimeSpan.FromMilliseconds(250);
 
@@ -78,11 +78,11 @@ public sealed class LiveNotifier(IHubContext<LiveHub> hub, ILogger<LiveNotifier>
 
         if (schedule)
         {
-            _ = FlushLaterAsync(group, exhibitionId, p);
+            _ = FlushLaterAsync(group, tenantId, exhibitionId, p);
         }
     }
 
-    private async Task FlushLaterAsync(string group, string exhibitionId, PendingGroup p)
+    private async Task FlushLaterAsync(string group, string tenantId, string exhibitionId, PendingGroup p)
     {
         await Task.Delay(Window).ConfigureAwait(false);
         string[] kinds;
@@ -100,6 +100,20 @@ public sealed class LiveNotifier(IHubContext<LiveHub> hub, ILogger<LiveNotifier>
         catch (Exception e)
         {
             log.LogDebug(e, "Canlı bildirim gönderilemedi ({Group}).", group);
+        }
+
+        // Kutulara da haber ver (MQTT açıksa): yalnız eşitlemeyi tetikleyen türler. Olay kabulü kutunun kendi işidir.
+        var forEdges = kinds.Where(k => k is LiveKinds.List or LiveKinds.Authority).ToArray();
+        if (mqtt is { Enabled: true } && forEdges.Length > 0)
+        {
+            try
+            {
+                await mqtt.NotifyChangedAsync(tenantId, exhibitionId, forEdges).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                log.LogDebug(e, "MQTT bildirimi gönderilemedi ({Group}).", group);
+            }
         }
     }
 
