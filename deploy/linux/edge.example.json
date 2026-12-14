@@ -1,0 +1,78 @@
+{
+  "Kestrel": {
+    "Endpoints": {
+      "Lanes": {
+        "Url": "http://0.0.0.0:5080"
+      },
+      "Panel": {
+        "Url": "https://0.0.0.0:5443",
+        "Certificate": {
+          "Path": "/etc/turnike/certs/edge-server.crt.pem",
+          "KeyPath": "/etc/turnike/certs/edge-server.key.pem"
+        }
+      }
+    }
+  },
+  "Edge": {
+    "EdgeId": "edge-ist-01",
+    "TenantId": "firma-a",
+    "ExhibitionId": "fuar-2027-03",
+    "Epoch": 1,
+    "DatabasePath": "/var/lib/turnike-edge/edge.db",
+    "DeviceKey": "DEGISTIRIN-cihaz-anahtari",
+    "KioskKey": "DEGISTIRIN-kiosk-anahtari",
+    "AdminKey": "DEGISTIRIN-yonetim-anahtari",
+    "Users": [
+      {
+        "Username": "sorumlu",
+        "Role": "operator",
+        "PasswordHash": "turnike-tool hash-password çıktısı"
+      }
+    ],
+    "Cloud": {
+      "BaseUrl": "https://bulut.ornek.com/",
+      "ClientCertificatePath": "/etc/turnike/certs/edge-ist-01.pfx",
+      "ServerCaPath": "",
+      "Live": true
+    },
+    "Backup": {
+      "Directory": "/var/backups/turnike-edge",
+      "IntervalMinutes": 5,
+      "Keep": 48,
+      "EncryptionKeyPath": "/etc/turnike/backup.key"
+    },
+    "Lanes": [
+      {
+        "LaneId": "G1",
+        "GateGroup": "main",
+        "Direction": "Entry",
+        "Sensor": "None"
+      },
+      {
+        "LaneId": "C1",
+        "GateGroup": "main",
+        "Direction": "Exit",
+        "Sensor": "None"
+      }
+    ],
+    "Mqtt": {
+      "Enabled": false,
+      "Host": "mqtt.example.com",
+      "Port": 8883,
+      "UseTls": true,
+      "Username": "edge-ifm-1",
+      "PasswordFile": "/etc/turnike/mqtt.pass"
+    },
+    "TelemetryIntervalSeconds": 30,
+    "DeviceBroker": {
+      "Enabled": false,
+      "Port": 1883,
+      "BindAddress": "0.0.0.0",
+      "TlsPort": 8883,
+      "CertificatePath": "",
+      "CertificateKeyPath": "",
+      "CommandTtlMs": 3000,
+      "RequireAck": true
+    }
+  }
+}

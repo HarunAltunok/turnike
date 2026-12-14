@@ -1,0 +1,54 @@
+# Turnike Edge: sahadaki karar servisi (Master 6.3, 15.2). Docker gerekmez.
+# Kurulum: sudo deploy/linux/install.sh edge --package <paket dizini>
+[Unit]
+StartLimitIntervalSec=0
+Description=Turnike Edge (saha karar servisi)
+Documentation=https://github.com/HarunAltunok/turnike/blob/master/docs/PACKAGING.md
+# Saat güvenilir olmadan zaman bağımlı kararlar incelemeye düşer; senkron saat beklenir ama zorunlu değil.
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
+
+[Service]
+Type=notify
+User=turnike
+Group=turnike
+WorkingDirectory=/opt/turnike/edge
+ExecStart=/opt/turnike/edge/Turnike.Edge
+Environment=DOTNET_ENVIRONMENT=Production
+Environment=TURNIKE_CONFIG=/etc/turnike/edge.json
+# Gizli değerler (ör. Edge__Cloud__ClientCertificatePassword) bu dosyada, 0640 root:turnike.
+EnvironmentFile=-/etc/turnike/edge.env
+StateDirectory=turnike-edge
+StateDirectoryMode=0750
+UMask=0027
+
+# Süreç düşerse veya karar döngüsü kilitlenirse (bekçi) yeniden başlat. Hazır olana kadar giriş kararı yoktur.
+Restart=always
+RestartSec=2
+WatchdogSec=30
+TimeoutStartSec=90
+TimeoutStopSec=20
+
+# Sertleştirme: yalnız veri ve yedek dizinine yazar.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+# Seri/USB okuyucu adaptörü eklenince: SupplementaryGroups=dialout ve DeviceAllow=/dev/ttyUSB0 rw
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

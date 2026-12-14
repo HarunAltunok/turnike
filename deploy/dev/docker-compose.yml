@@ -1,0 +1,26 @@
+# Yalnız geliştirme ve bulut ortamı içindir; sahadaki kutuda Docker kullanılmaz (deploy/linux, deploy/windows).
+# Başlatma:  docker compose -f deploy/dev/docker-compose.yml up -d
+# Bulut:     ConnectionStrings__Cloud=Host=localhost;Port=5432;Database=turnike;Username=turnike;Password=turnike
+# MQTT:      Cloud__Mqtt__Enabled=true  Edge__Mqtt__Enabled=true  (localhost:1883, geliştirmede kimliksiz)
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: turnike
+      POSTGRES_PASSWORD: turnike
+      POSTGRES_DB: turnike
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U turnike"]
+      interval: 5s
+      retries: 10
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports: ["127.0.0.1:1883:1883"]
+    volumes:
+      - ./mosquitto/mosquitto.dev.conf:/mosquitto/config/mosquitto.conf:ro
+
+volumes:
+  pgdata:

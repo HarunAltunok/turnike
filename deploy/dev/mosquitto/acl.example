@@ -1,0 +1,13 @@
+# Konu yetkileri (Mosquitto ACL). Kutu kullanıcı adı = Edge kimliği, firma kimliği konuda sabit yazılır.
+# Bulut kutunun firmasını ayrıca kayıtla karşılaştırır (MqttBridge); ACL ilk savunma hattıdır.
+
+# Bulut: tüm kutu konularını okur, değişiklik haberlerini yazar.
+user turnike-cloud
+topic read  turnike/v1/+/edge/+/+
+topic write turnike/v1/+/ex/+/changed
+
+# Örnek kutu: edge-ifm-1, firma tuyap, etkinlik ifm-2027
+user edge-ifm-1
+topic read  turnike/v1/tuyap/ex/ifm-2027/changed
+topic write turnike/v1/tuyap/edge/edge-ifm-1/telemetry
+topic write turnike/v1/tuyap/edge/edge-ifm-1/online
