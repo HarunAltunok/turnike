@@ -95,6 +95,9 @@ public enum TicketSource
 {
     List,
     Kiosk,
+
+    /// <summary>Kayıt firması API'si (kaynak: entegrasyon istemcisi).</summary>
+    Api,
 }
 
 /// <summary>

@@ -161,13 +161,18 @@ app.MapGet("/api/auth/me", (HttpContext http) => Results.Ok(new
 // ---- Yönetim ----
 var admin = app.MapGroup("/api/admin").RequireAuthorization(Roles.Operator);
 
-admin.MapPost("/lists/csv", async (HttpRequest http, bool? activate, AccessController c, CancellationToken ct) =>
+// CSV veya xlsx; biçim içerikten tanınır. "/lists/csv" eski istemciler için korunur.
+async Task<IResult> ImportList(HttpRequest http, bool? activate, AccessController c, CancellationToken ct)
 {
-    using var reader = new StreamReader(http.Body, System.Text.Encoding.UTF8);
-    var csv = await reader.ReadToEndAsync(ct);
+    var bytes = await ReadBodyAsync(http, TicketImport.MaxFileBytes, ct);
+    if (bytes is null)
+    {
+        return Results.Json(new { error = $"Dosya {TicketImport.MaxFileBytes / (1024 * 1024)} MB sınırını aşıyor." }, statusCode: 413);
+    }
+
     return await Handle(async () =>
     {
-        var (preview, activation) = await c.ImportCsvAsync(csv, activate ?? false, ct);
+        var (preview, activation) = await c.ImportAsync(TicketImport.Parse(bytes), activate ?? false, ct);
         return new
         {
             preview.DataLines,
@@ -179,7 +184,10 @@ admin.MapPost("/lists/csv", async (HttpRequest http, bool? activate, AccessContr
             activation,
         };
     });
-});
+}
+
+admin.MapPost("/lists/import", ImportList);
+admin.MapPost("/lists/csv", ImportList);
 
 admin.MapPost("/clock/confirm", (AccessController c, CancellationToken ct) =>
     Handle(async () => { await c.ConfirmClockAsync(ct); return new { clockTrusted = true }; }));
@@ -219,6 +227,30 @@ app.MapGet("/health/ready", (AccessController c) =>
     c.Ready ? Results.Ok(new { ready = true }) : Results.Json(new { ready = false }, statusCode: 503));
 
 app.Run();
+
+// Gövdeyi sınırla okur; sınır aşılırsa null (413).
+static async Task<byte[]?> ReadBodyAsync(HttpRequest http, int max, CancellationToken ct)
+{
+    if (http.ContentLength > max)
+    {
+        return null;
+    }
+
+    using var ms = new MemoryStream();
+    var buffer = new byte[81920];
+    int read;
+    while ((read = await http.Body.ReadAsync(buffer, ct)) > 0)
+    {
+        if (ms.Length + read > max)
+        {
+            return null;
+        }
+
+        ms.Write(buffer, 0, read);
+    }
+
+    return ms.ToArray();
+}
 
 static async Task<IResult> Handle<T>(Func<Task<T>> action)
 {

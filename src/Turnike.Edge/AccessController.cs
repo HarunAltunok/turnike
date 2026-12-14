@@ -844,7 +844,7 @@ public sealed class AccessController
             }
 
             var snapshotIds = validated.Select(t => t.TicketId).ToHashSet(StringComparer.Ordinal);
-            var missingKept = _byId.Values.Count(t => t.Source == TicketSource.List && !snapshotIds.Contains(t.TicketId));
+            var missingKept = _byId.Values.Count(t => t.Source != TicketSource.Kiosk && !snapshotIds.Contains(t.TicketId));
 
             var nextByCode = new Dictionary<string, Ticket>(nextById.Count, StringComparer.Ordinal);
             foreach (var t in nextById.Values)
@@ -941,9 +941,12 @@ public sealed class AccessController
     /// Bulutsuz (tek başına) kurulum için yerel CSV. Bilet kimliği dış referanstan türetilir, böylece aynı dosyanın
     /// yeniden yüklenmesi yeni bilet yaratmaz ve içeride durumu korunur.
     /// </summary>
-    public async Task<(ImportPreview Preview, ActivationResult? Activation)> ImportCsvAsync(string csv, bool activate, CancellationToken ct = default)
+    public Task<(ImportPreview Preview, ActivationResult? Activation)> ImportCsvAsync(string csv, bool activate, CancellationToken ct = default) =>
+        ImportAsync(CsvTicketImport.Parse(csv), activate, ct);
+
+    /// <summary>CSV veya xlsx önizlemesini (bkz. <see cref="TicketImport"/>) yerel liste olarak etkinleştirir.</summary>
+    public async Task<(ImportPreview Preview, ActivationResult? Activation)> ImportAsync(ImportPreview preview, bool activate, CancellationToken ct = default)
     {
-        var preview = CsvTicketImport.Parse(csv);
         if (!activate || !preview.CanActivate)
         {
             return (preview, null);
@@ -951,7 +954,7 @@ public sealed class AccessController
 
         if (!string.IsNullOrEmpty(_options.Cloud.BaseUrl))
         {
-            throw new EdgeRequestException(409, "Bu Edge listeyi buluttan alıyor; yerel CSV yalnız önizleme için.");
+            throw new EdgeRequestException(409, "Bu Edge listeyi buluttan alıyor; yerel dosya yalnız önizleme için.");
         }
 
         var policy = _policyDto ?? _options.StandalonePolicy.ToDto();

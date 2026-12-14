@@ -27,6 +27,10 @@ public sealed class CloudOptions
 
     /// <summary>Panelin barındırıldığı kökenler. Boşsa CORS kapalıdır (panel aynı kökenden sunulur).</summary>
     public List<string> CorsOrigins { get; set; } = [];
+
+    public IntegrationOptions Integration { get; set; } = new();
+
+    public WebhookOptions Webhooks { get; set; } = new();
 }
 
 public sealed class EdgeSeed
@@ -82,4 +86,55 @@ public sealed class BootstrapOptions
     public string? AdminUsername { get; set; }
 
     public string? AdminPassword { get; set; }
+}
+
+/// <summary>Kayıt firması API'si (Master 13.3).</summary>
+public sealed class IntegrationOptions
+{
+    /// <summary>API değişikliklerinden sonra yeni liste sürümü yayımlanmadan önce beklenen süre (birikenler tek sürümde).</summary>
+    public int PublishDelayMs { get; set; } = 2000;
+
+    /// <summary>Aynı istek anahtarının aynı sonucu döndürdüğü süre.</summary>
+    public int IdempotencyHours { get; set; } = 72;
+
+    public int MaxBatchSize { get; set; } = 1000;
+
+    public int MaxPassPage { get; set; } = 1000;
+
+    /// <summary>İstemci başına dakikadaki istek sınırı.</summary>
+    public int RequestsPerMinute { get; set; } = 600;
+}
+
+/// <summary>İmzalı dış bildirimler (Master 13.3 "Webhook").</summary>
+public sealed class WebhookOptions
+{
+    /// <summary>
+    /// Webhook gizli anahtarlarını veritabanında şifrelemek için 32 baytlık anahtar (base64) içeren dosya.
+    /// Boşsa geliştirme dışında açılışta reddedilir (bkz. <see cref="AllowPlaintextSecrets"/>).
+    /// </summary>
+    public string? SecretKeyPath { get; set; }
+
+    /// <summary>Yalnız geliştirme/test: gizli anahtarlar şifresiz saklanır.</summary>
+    public bool AllowPlaintextSecrets { get; set; }
+
+    /// <summary>Yalnız geliştirme/test: http:// hedeflere izin.</summary>
+    public bool AllowInsecureUrls { get; set; }
+
+    /// <summary>Yalnız geliştirme/test: özel, döngü ve yerel ağ adreslerine teslim (SSRF koruması kapanır).</summary>
+    public bool AllowPrivateNetworks { get; set; }
+
+    public int TimeoutSeconds { get; set; } = 10;
+
+    /// <summary>Bu kadar başarısız denemeden sonra teslimat "dead" olur; yetkili yeniden teslim edebilir.</summary>
+    public int MaxAttempts { get; set; } = 10;
+
+    public int PollMilliseconds { get; set; } = 1000;
+
+    /// <summary>Tekrar aralıkları (saniye). Boşsa: 10 sn, 30 sn, 2 dk, 5 dk, 15 dk, 30 dk, 1 sa, 2 sa, 4 sa.</summary>
+    public int[]? BackoffSeconds { get; set; }
+
+    /// <summary>Anahtar yenilemeden sonra eski anahtarla da imzalanan süre.</summary>
+    public int PreviousSecretGraceHours { get; set; } = 24;
+
+    public int RetentionDays { get; set; } = 30;
 }

@@ -139,6 +139,14 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
 
     public PostgresDatabase Database => _db;
 
+    /// <summary>Webhook gizli anahtarlarını şifreleyen test anahtarı (gerçek şifreleme yolu sınansın diye).</summary>
+    private static readonly Lazy<string> WebhookKeyPath = new(() =>
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"turnike-test-webhook-{Environment.ProcessId}.key");
+        File.WriteAllText(path, Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
+        return path;
+    });
+
     public static IReadOnlyList<(string EdgeId, string Tenant, string Key)> EdgeKeys { get; } =
     [
         ("edge-1", TenantA, "key-edge-1"),
@@ -161,6 +169,12 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
                 ["Cloud:AllowEdgeApiKeys"] = "true",
                 ["Cloud:Sessions:PasswordIterations"] = "1000",
                 ["Cloud:Sessions:LoginPerMinutePerIp"] = "1000",
+                ["Cloud:Webhooks:SecretKeyPath"] = WebhookKeyPath.Value,
+                ["Cloud:Webhooks:AllowInsecureUrls"] = "true",
+                ["Cloud:Webhooks:AllowPrivateNetworks"] = "true",
+                ["Cloud:Webhooks:PollMilliseconds"] = "100",
+                ["Cloud:Webhooks:TimeoutSeconds"] = "3",
+                ["Cloud:Integration:PublishDelayMs"] = "200",
                 ["Logging:LogLevel:Default"] = "Warning",
             };
             for (var i = 0; i < EdgeKeys.Count; i++)

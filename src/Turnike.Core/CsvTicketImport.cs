@@ -1,6 +1,4 @@
-using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Turnike.Core;
 
@@ -40,185 +38,20 @@ public sealed record ImportPreview(IReadOnlyList<ParsedTicketRow> Rows, IReadOnl
 /// korunur. Sayıya çevirme, kırpma veya karakter birleştirme yapılmaz (Master 7.2). Excel'in bozduğu
 /// değerler uydurulmaz, hata olarak bildirilir (Master 13.1 adım 3).
 /// </summary>
-public static partial class CsvTicketImport
+public static class CsvTicketImport
 {
-    private static readonly string[] CodeHeaders = ["code", "qr", "kod", "qr_code", "barcode"];
-    private static readonly string[] RefHeaders = ["ticket_ref", "ref", "bilet_no", "external_ref", "ticket_no"];
-    private static readonly string[] DaysHeaders = ["valid_days", "days", "gunler", "günler"];
-    private static readonly string[] GroupsHeaders = ["gate_groups", "groups", "kapi_gruplari", "kapı_grupları"];
-    private static readonly string[] StatusHeaders = ["status", "durum"];
-
     public static ImportPreview Parse(string content)
     {
         ArgumentNullException.ThrowIfNull(content);
         var issues = new List<ImportIssue>();
-        var rows = new List<ParsedTicketRow>();
-
-        if (content.Length > 0 && content[0] == '﻿')
+        if (content.Length > 0 && content[0] == '\uFEFF')
         {
             content = content[1..];
         }
 
         var records = ReadRecords(content, DetectDelimiter(content), issues);
-        if (records.Count == 0)
-        {
-            issues.Add(new ImportIssue(1, IssueSeverity.Error, "EMPTY_FILE", "Dosya boş."));
-            return new ImportPreview(rows, issues, 0);
-        }
-
-        var (headerLine, header) = records[0];
-        var columns = header.Select(h => h.Trim().ToLowerInvariant()).ToArray();
-        int codeIdx = Find(columns, CodeHeaders);
-        int refIdx = Find(columns, RefHeaders);
-        int daysIdx = Find(columns, DaysHeaders);
-        int groupsIdx = Find(columns, GroupsHeaders);
-        int statusIdx = Find(columns, StatusHeaders);
-        if (codeIdx < 0)
-        {
-            issues.Add(new ImportIssue(headerLine, IssueSeverity.Error, "MISSING_CODE_COLUMN",
-                "Başlıkta QR kod sütunu yok (beklenen: code, qr veya kod)."));
-            return new ImportPreview(rows, issues, records.Count - 1);
-        }
-
-        var seenCodes = new Dictionary<string, int>(StringComparer.Ordinal);
-        var seenRefs = new Dictionary<string, int>(StringComparer.Ordinal);
-        var dataLines = 0;
-
-        foreach (var (line, fields) in records.Skip(1))
-        {
-            if (fields.All(string.IsNullOrWhiteSpace))
-            {
-                continue;
-            }
-
-            dataLines++;
-            if (fields.Count != columns.Length)
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Error, "FIELD_COUNT",
-                    $"Satırda {fields.Count} alan var, başlıkta {columns.Length}."));
-                continue;
-            }
-
-            var rowOk = true;
-            var code = fields[codeIdx];
-            if (code.Length == 0)
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Error, "EMPTY_CODE", "QR kodu boş."));
-                continue;
-            }
-
-            if (ScientificNotation().IsMatch(code))
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Error, "EXCEL_SCIENTIFIC",
-                    $"'{code}' bilimsel gösterime dönüşmüş. Kaynaktan metin biçiminde yeniden isteyin."));
-                rowOk = false;
-            }
-            else if (DecimalZeroSuffix().IsMatch(code))
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Warning, "POSSIBLE_NUMERIC_CONVERSION",
-                    $"'{code}' sayıya çevrilmiş olabilir (.0 eki)."));
-            }
-
-            if (code != code.Trim())
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Warning, "SURROUNDING_WHITESPACE",
-                    "Kodun başında veya sonunda boşluk var. Değer olduğu gibi korundu."));
-            }
-
-            if (code.Any(char.IsControl))
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Error, "CONTROL_CHARACTER", "Kodda kontrol karakteri var."));
-                rowOk = false;
-            }
-
-            var extRef = refIdx >= 0 && fields[refIdx].Length > 0 ? fields[refIdx] : code;
-
-            if (seenCodes.TryGetValue(code, out var firstCodeLine))
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Error, "DUPLICATE_CODE",
-                    $"Aynı QR kodu {firstCodeLine}. satırda da var."));
-                rowOk = false;
-            }
-            else
-            {
-                seenCodes[code] = line;
-            }
-
-            if (seenRefs.TryGetValue(extRef, out var firstRefLine))
-            {
-                issues.Add(new ImportIssue(line, IssueSeverity.Error, "DUPLICATE_REF",
-                    $"Aynı bilet referansı {firstRefLine}. satırda da var."));
-                rowOk = false;
-            }
-            else
-            {
-                seenRefs[extRef] = line;
-            }
-
-            var status = TicketStatus.Active;
-            if (statusIdx >= 0)
-            {
-                var raw = fields[statusIdx].Trim().ToLowerInvariant();
-                switch (raw)
-                {
-                    case "" or "active" or "aktif" or "valid" or "gecerli" or "geçerli":
-                        break;
-                    case "revoked" or "cancelled" or "canceled" or "iptal":
-                        status = TicketStatus.Revoked;
-                        break;
-                    default:
-                        issues.Add(new ImportIssue(line, IssueSeverity.Error, "BAD_STATUS", $"Bilinmeyen durum '{fields[statusIdx]}'."));
-                        rowOk = false;
-                        break;
-                }
-            }
-
-            var days = new HashSet<DateOnly>();
-            if (daysIdx >= 0)
-            {
-                foreach (var part in SplitList(fields[daysIdx]))
-                {
-                    if (DateOnly.TryParseExact(part, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
-                    {
-                        days.Add(d);
-                    }
-                    else
-                    {
-                        issues.Add(new ImportIssue(line, IssueSeverity.Error, "BAD_DAY", $"'{part}' YYYY-AA-GG biçiminde değil."));
-                        rowOk = false;
-                    }
-                }
-            }
-
-            var groups = new HashSet<string>(StringComparer.Ordinal);
-            if (groupsIdx >= 0)
-            {
-                foreach (var part in SplitList(fields[groupsIdx]))
-                {
-                    groups.Add(part);
-                }
-            }
-
-            if (rowOk)
-            {
-                rows.Add(new ParsedTicketRow(line, extRef, code, status, days, groups));
-            }
-        }
-
-        if (dataLines == 0)
-        {
-            issues.Add(new ImportIssue(headerLine, IssueSeverity.Error, "NO_ROWS", "Başlıktan sonra bilet satırı yok."));
-        }
-
-        return new ImportPreview(rows, issues, dataLines);
+        return TicketTable.Build(records.Select(r => (r.Line, (IReadOnlyList<string>)r.Fields)).ToList(), issues, "csv");
     }
-
-    /// <summary>Hücre içi liste ayırıcıları: |, ; ve , (tırnaklı hücrede). Boş parçalar atlanır.</summary>
-    private static IEnumerable<string> SplitList(string value) =>
-        value.Split(['|', ';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    private static int Find(string[] columns, string[] names) =>
-        Array.FindIndex(columns, c => names.Contains(c, StringComparer.Ordinal));
 
     /// <summary>Türkçe Excel genellikle ';' ile kaydeder. Ayırıcı başlık satırından seçilir.</summary>
     internal static char DetectDelimiter(string content)
@@ -338,10 +171,4 @@ public static partial class CsvTicketImport
 
         return records;
     }
-
-    [GeneratedRegex(@"^[0-9](?:[.,][0-9]+)?[eE]\+?[0-9]+$")]
-    private static partial Regex ScientificNotation();
-
-    [GeneratedRegex(@"^[0-9]+\.0$")]
-    private static partial Regex DecimalZeroSuffix();
 }

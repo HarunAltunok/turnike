@@ -151,7 +151,11 @@ public sealed class AuthorityStore(CloudDb db, IdentityStore identity, TimeProvi
         cmd.Parameters.AddWithValue(kind);
         cmd.Parameters.AddWithValue((object?)reference ?? DBNull.Value);
         cmd.Parameters.AddWithValue(detail);
-        await cmd.ExecuteNonQueryAsync(ct);
+        if (await cmd.ExecuteNonQueryAsync(ct) == 1)
+        {
+            await Integration.WebhookOutbox.EnqueueOnceAsync(conn, tx, tenantId, "review.created", exhibitionId,
+                new { kind, @ref = reference, detail }, DateTimeOffset.UtcNow, ct);
+        }
     }
 
     private static Task ReviewAsync(TenantTx t, string exhibitionId, string kind, string? reference, string detail, CancellationToken ct) =>
@@ -176,6 +180,8 @@ public sealed class AuthorityStore(CloudDb db, IdentityStore identity, TimeProvi
         await t.ExecAsync("""
             INSERT INTO authority_log(tenant_id, exhibition_id, edge_id, epoch, since, source, actor, reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
             """, ct, t.TenantId, exhibitionId, edgeId, epoch, now, source, actor, reason);
+        await Integration.WebhookOutbox.EnqueueOnceAsync(t.Connection, t.Transaction, t.TenantId, "authority.changed", exhibitionId,
+            new { edgeId, epoch, since = now, source, reason }, now, ct);
     }
 
     private static async Task LockExhibitionAsync(TenantTx t, string exhibitionId, CancellationToken ct, bool forUpdate = true)

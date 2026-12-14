@@ -138,6 +138,12 @@ public sealed class TenantTx(string tenantId, NpgsqlConnection conn, NpgsqlTrans
         return v is DBNull ? null : v;
     }
 
+    public async Task<T?> ScalarAsync<T>(string sql, CancellationToken ct, params object?[] args)
+    {
+        var v = await ScalarAsync(sql, ct, args);
+        return v is null ? default : (T)v;
+    }
+
     public Task CommitAsync(CancellationToken ct) => tx.CommitAsync(ct);
 
     public async ValueTask DisposeAsync()

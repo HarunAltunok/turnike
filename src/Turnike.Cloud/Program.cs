@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Turnike.Cloud;
 using Turnike.Cloud.Data;
+using Turnike.Cloud.Integration;
 using Turnike.Cloud.Security;
 using Turnike.Core;
 using Turnike.Core.Security;
@@ -51,6 +52,13 @@ builder.Services.AddSingleton<CloudDb>();
 builder.Services.AddSingleton<CloudStore>();
 builder.Services.AddSingleton<IdentityStore>();
 builder.Services.AddSingleton<AuthorityStore>();
+builder.Services.AddSingleton<Turnike.Cloud.Integration.IntegrationStore>();
+builder.Services.AddSingleton<Turnike.Cloud.Integration.WebhookSecretProtector>();
+builder.Services.AddSingleton<Turnike.Cloud.Integration.WebhookStore>();
+builder.Services.AddSingleton<Turnike.Cloud.Integration.WebhookDispatcher>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Turnike.Cloud.Integration.WebhookDispatcher>());
+builder.Services.AddSingleton<Turnike.Cloud.Integration.ListPublisher>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Turnike.Cloud.Integration.ListPublisher>());
 
 // ---- Cihaz kimliği: karşılıklı TLS (Master 12.2) ----
 X509Certificate2? deviceCa = null;
@@ -81,7 +89,20 @@ builder.Services.AddRateLimiter(r =>
     r.AddPolicy("login", ctx => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = Math.Max(1, cloudOptions.Sessions.LoginPerMinutePerIp), Window = TimeSpan.FromMinutes(1) }));
+    // Entegrasyon istemcisi başına (anahtar kimliğine göre) sınır; geçersiz anahtarlar IP'ye göre sınırlanır.
+    r.AddPolicy(Turnike.Cloud.Integration.IntegrationEndpoints.RateLimitPolicy, ctx =>
+    {
+        var key = ctx.Request.Headers[IntegrationKeyHandler.Header].ToString();
+        var partition = key.Length > 16 && key.StartsWith("tki_", StringComparison.Ordinal) ? key[4..16] : "ip:" + ctx.Connection.RemoteIpAddress;
+        return RateLimitPartition.GetSlidingWindowLimiter(partition, _ => new SlidingWindowRateLimiterOptions
+        {
+            PermitLimit = Math.Max(1, cloudOptions.Integration.RequestsPerMinute),
+            Window = TimeSpan.FromMinutes(1),
+            SegmentsPerWindow = 6,
+        });
+    });
 });
+builder.Services.AddWebhookClientFor(cloudOptions.Webhooks);
 if (cloudOptions.CorsOrigins.Count > 0)
 {
     builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins([.. cloudOptions.CorsOrigins]).AllowAnyHeader().AllowAnyMethod()));
@@ -135,6 +156,9 @@ app.MapPost("/api/auth/logout", async (HttpContext http, IdentityStore id, Cance
 
     return Results.Ok(new { loggedOut = true });
 }).RequireAuthorization(Policies.AnyUser);
+
+app.MapIntegrationApi();
+app.MapIntegrationAdmin();
 
 app.MapGet("/api/auth/me", (HttpContext http) =>
 {
@@ -259,9 +283,10 @@ app.MapPost("/api/exhibitions/{exhibitionId}/imports", async (string exhibitionI
 {
     var c = Caller.From(http.HttpContext.User);
     var tenant = await c.TenantForExhibitionAsync(id, exhibitionId, ct);
-    using var reader = new StreamReader(http.Body, System.Text.Encoding.UTF8);
-    var csv = await reader.ReadToEndAsync(ct);
-    var result = await s.ImportCsvAsync(tenant, exhibitionId, csv, dryRun ?? false, revokeMissing ?? false, c.Actor, ct);
+    // CSV veya xlsx; biçim içerikten tanınır (Master 13.1).
+    var bytes = await ReadBodyAsync(http, TicketImport.MaxFileBytes, ct)
+        ?? throw new CloudRequestException(413, $"Dosya {TicketImport.MaxFileBytes / (1024 * 1024)} MB sınırını aşıyor.");
+    var result = await s.ImportAsync(tenant, exhibitionId, TicketImport.Parse(bytes), bytes, dryRun ?? false, revokeMissing ?? false, c.Actor, ct);
     if (result.Applied)
     {
         await id.AuditAsync(tenant, c.Actor, "list_imported", exhibitionId,
@@ -333,7 +358,7 @@ app.MapGet("/api/edge/exhibitions/{exhibitionId}/list", async (string exhibition
     var c = Caller.From(http.User);
     try
     {
-        var snapshot = await s.GetSnapshotAsync(c.TenantId!, exhibitionId, known ?? -1, ct);
+        var snapshot = await s.GetSnapshotAsync(c.TenantId!, exhibitionId, known ?? -1, ct, c.EdgeId);
         return snapshot is null ? Results.StatusCode(304) : Results.Text(snapshot, "application/json");
     }
     catch (CloudRequestException e)
@@ -354,6 +379,30 @@ var version = typeof(CloudEntryPoint).Assembly
 app.MapGet("/health/live", () => Results.Ok(new { live = true, version })).AllowAnonymous();
 
 app.Run();
+
+// Gövdeyi sınırla okur; sınır aşılırsa null.
+static async Task<byte[]?> ReadBodyAsync(HttpRequest http, int max, CancellationToken ct)
+{
+    if (http.ContentLength > max)
+    {
+        return null;
+    }
+
+    using var ms = new MemoryStream();
+    var buffer = new byte[81920];
+    int read;
+    while ((read = await http.Body.ReadAsync(buffer, ct)) > 0)
+    {
+        if (ms.Length + read > max)
+        {
+            return null;
+        }
+
+        ms.Write(buffer, 0, read);
+    }
+
+    return ms.ToArray();
+}
 
 static string? Ip(HttpContext http) => http.Connection.RemoteIpAddress?.ToString();
 
