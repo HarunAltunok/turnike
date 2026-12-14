@@ -249,6 +249,7 @@ public static class IntegrationEndpoints
             {
                 await id.AuditAsync(who.TenantId, "integration:" + who.ClientId, "integration_write", exhibitionId,
                     $"path={http.Request.Path} status={status} key={key}", http.Connection.RemoteIpAddress?.ToString(), ct);
+                http.RequestServices.GetService<LiveNotifier>()?.Notify(who.TenantId, exhibitionId, LiveKinds.Tickets);
             }
 
             http.Response.Headers["Idempotent-Replayed"] = replayed ? "true" : "false";

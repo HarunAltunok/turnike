@@ -20,6 +20,8 @@ public sealed record TenantDto(string TenantId, string Name, DateTimeOffset Crea
 public sealed record EdgeDto(string EdgeId, string TenantId, string Name, bool Revoked, DateTimeOffset CreatedAt,
     IReadOnlyList<EdgeCertificateDto> Certificates);
 
+public sealed record AuditEntryDto(long Id, string Actor, string Action, string? Target, string? Detail, string? ClientIp, DateTimeOffset At);
+
 public sealed record EdgeCertificateDto(string Thumbprint, string Subject, DateTimeOffset NotBefore, DateTimeOffset NotAfter, bool Revoked);
 
 public sealed record CreateUserRequest(string Username, string DisplayName, string Password, string Role, string? TenantId = null);
@@ -585,6 +587,25 @@ public sealed class IdentityStore(CloudDb db, IOptions<CloudOptions> options, Ti
         }
 
         await t.CommitAsync(ct);
+    }
+
+    /// <summary>Firmanın denetim kaydı, yeniden eskiye. <paramref name="before"/> ile sayfalanır.</summary>
+    public async Task<List<AuditEntryDto>> AuditLogAsync(string tenantId, long? before, int limit, CancellationToken ct)
+    {
+        await using var t = await db.BeginAsync(tenantId, ct);
+        await using var cmd = t.Command("""
+            SELECT id, actor, action, target, detail, client_ip, at FROM audit_log
+            WHERE tenant_id = $1 AND id < $2 ORDER BY id DESC LIMIT $3
+            """, tenantId, before ?? long.MaxValue, Math.Clamp(limit, 1, 500));
+        var list = new List<AuditEntryDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new AuditEntryDto(r.GetInt64(0), r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+                r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), r.GetFieldValue<DateTimeOffset>(6)));
+        }
+
+        return list;
     }
 
     private static void AddAudit(NpgsqlCommand cmd, string actor, string action, string? target, string? detail, string? ip)

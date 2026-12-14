@@ -222,7 +222,7 @@ if (!edge.AllowAnonymousStatus)
 var version = typeof(EdgeEntryPoint).Assembly
     .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
     .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "dev";
-app.MapGet("/health/live", () => Results.Ok(new { live = true, version }));
+app.MapGet("/health/live", () => Results.Ok(new { live = true, component = "edge", version }));
 app.MapGet("/health/ready", (AccessController c) =>
     c.Ready ? Results.Ok(new { ready = true }) : Results.Json(new { ready = false }, statusCode: 503));
 

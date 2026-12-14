@@ -50,6 +50,10 @@ for rid in "${RIDS[@]}"; do
     dotnet publish "$ROOT/src/Turnike.$app/Turnike.$app.csproj" -c Release -r "$rid" --self-contained true \
       -p:Version="$VERSION" -p:SourceRevisionId="$COMMIT" -p:PublishSingleFile=false \
       -p:DebugType=none -p:GenerateDocumentationFile=false -o "$dir" --nologo -v quiet
+    # Aynı panel bulutta da sunulur (bulut kipini kendisi tanır).
+    if [[ "$app" == "Cloud" ]]; then
+      rm -rf "$dir/wwwroot"; cp -r "$ROOT/src/Turnike.Edge/wwwroot" "$dir/wwwroot"
+    fi
     # Geliştirme ayarları sahaya gitmez (dev anahtarları, bootstrap parolası).
     rm -f "$dir"/appsettings.Development.json
     checksums "$dir"

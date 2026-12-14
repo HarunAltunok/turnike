@@ -56,6 +56,11 @@ public sealed record ExhibitionSummary(
     IReadOnlyList<EdgeStreamDto> Edges,
     DateTimeOffset GeneratedAt);
 
+public sealed record TicketListItem(string TicketId, string? ExternalRef, string Status, string Source, string? SourceRef,
+    IReadOnlyList<string> ValidDays, IReadOnlyList<string> GateGroups, string CodeHint);
+
+public sealed record TicketPage(int Total, IReadOnlyList<TicketListItem> Items);
+
 public sealed record ReviewItemDto(long Id, string Kind, string? Ref, string Detail, DateTimeOffset CreatedAt, DateTimeOffset? ResolvedAt, string? ResolvedBy);
 
 public sealed record DecisionCountDto(string Outcome, string Reason, int Count);
@@ -588,7 +593,7 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
                 cmd.Parameters.AddWithValue(p.GetProperty("direction").GetString()!);
                 cmd.Parameters.AddWithValue((object?)p.GetProperty("ticketId").GetString() ?? DBNull.Value);
                 cmd.Parameters.AddWithValue(p.GetProperty("outcome").GetString()!);
-                cmd.Parameters.AddWithValue(p.GetProperty("reason").GetString()!);
+                cmd.Parameters.AddWithValue(p.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String ? reason.GetString()! : "Unspecified");
                 cmd.Parameters.AddWithValue(e.OccurredAt.ToUniversalTime());
                 cmd.Parameters.AddWithValue(tenantId);
                 await cmd.ExecuteNonQueryAsync(ct);

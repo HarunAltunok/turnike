@@ -9,7 +9,8 @@ namespace Turnike.Cloud.Integration;
 /// Bu servis bekleme süresi dolan etkinlikler için tek sürüm yayımlar; böylece saniyede onlarca kayıt tek sürümde
 /// birleşir ve her Edge çekişi küçük kalır. Dosya içe aktarma veya iptal gibi başka bir yayın bekleyenleri de kapsar.
 /// </summary>
-public sealed class ListPublisher(CloudDb db, IOptions<CloudOptions> options, TimeProvider time, ILogger<ListPublisher> log) : BackgroundService
+public sealed class ListPublisher(CloudDb db, IOptions<CloudOptions> options, TimeProvider time, ILogger<ListPublisher> log,
+    LiveNotifier? live = null) : BackgroundService
 {
     private readonly IntegrationOptions _o = options.Value.Integration;
 
@@ -72,6 +73,7 @@ public sealed class ListPublisher(CloudDb db, IOptions<CloudOptions> options, Ti
             await CloudStore.PublishAsync(t.Connection, t.Transaction, tenant, exhibition, version, "api", time.GetUtcNow(), ct);
             await t.CommitAsync(ct);
             published++;
+            live?.Notify(tenant, exhibition, LiveKinds.List);
             log.LogInformation("API değişiklikleri yayımlandı: {Exhibition} sürüm {Version}", exhibition, version);
         }
 
