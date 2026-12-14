@@ -51,6 +51,11 @@ public sealed class EdgeOptions
 
     public CloudOptions Cloud { get; set; } = new();
 
+    /// <summary>İsteğe bağlı MQTT: buluttan "değişiklik var" haberi alır (hemen eşitler), telemetri yayımlar.</summary>
+    public Turnike.Core.Messaging.MqttOptions Mqtt { get; set; } = new();
+
+    public int TelemetryIntervalSeconds { get; set; } = 30;
+
     public Recovery.BackupOptions Backup { get; set; } = new();
 
     /// <summary>Bulut yoksa (tek başına çalışma) yerel CSV ile etkinleştirilen listenin politikası.</summary>

@@ -19,8 +19,10 @@ public sealed record AssignAuthorityRequest(string EdgeId, string Reason);
 /// </summary>
 public sealed class AuthorityStore(CloudDb db, IdentityStore identity, TimeProvider time)
 {
-    public async Task<AuthorityDto> ClaimAsync(EdgeIdentity edge, string exhibitionId, AuthorityClaim claim, CancellationToken ct)
+    /// <returns>Yetki kararı ve kalıcı bir değişiklik (yeni sahip/dönem veya inceleme kaydı) olup olmadığı.</returns>
+    public async Task<(AuthorityDto Result, bool Changed)> ClaimAsync(EdgeIdentity edge, string exhibitionId, AuthorityClaim claim, CancellationToken ct)
     {
+        var changed = false;
         var epoch = claim.Epoch;
         if (epoch <= 0)
         {
@@ -61,6 +63,7 @@ public sealed class AuthorityStore(CloudDb db, IdentityStore identity, TimeProvi
             var since = claim.TakeoverAt is { } at && at < now && (current is null || at > current.Since) ? at : now;
             await SetAsync(t, exhibitionId, edge.EdgeId, epoch, since, source, "edge:" + edge.EdgeId, null, ct);
             result = new AuthorityDto(exhibitionId, edge.EdgeId, epoch, since, AuthorityVerdicts.Holder);
+            changed = true;
         }
         else if (current.HolderEdgeId == edge.EdgeId)
         {
@@ -73,13 +76,14 @@ public sealed class AuthorityStore(CloudDb db, IdentityStore identity, TimeProvi
             {
                 await ReviewAsync(t, exhibitionId, "authority_duplicate_epoch", $"{edge.EdgeId}:{epoch}",
                     $"{edge.EdgeId} kutusu {epoch} dönemiyle yetki istedi; yetki {current.HolderEdgeId} kutusunda.", ct);
+                changed = true;
             }
 
             result = current with { Verdict = AuthorityVerdicts.Superseded };
         }
 
         await t.CommitAsync(ct);
-        return result;
+        return (result, changed);
     }
 
     public async Task<AuthorityDto> AssignAsync(string tenantId, string exhibitionId, AssignAuthorityRequest r, string actor, CancellationToken ct)

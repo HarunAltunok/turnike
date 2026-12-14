@@ -53,6 +53,15 @@
         "Direction": "Exit",
         "Sensor": "None"
       }
-    ]
+    ],
+    "Mqtt": {
+      "Enabled": false,
+      "Host": "mqtt.example.com",
+      "Port": 8883,
+      "UseTls": true,
+      "Username": "edge-ifm-1",
+      "PasswordFile": "C:\\ProgramData\\Turnike\\mqtt.pass"
+    },
+    "TelemetryIntervalSeconds": 30
   }
 }

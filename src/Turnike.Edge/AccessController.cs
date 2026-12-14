@@ -1434,6 +1434,8 @@ public sealed record EdgeStatus(
     public Recovery.BackupStatus? Backup { get; init; }
 
     public IReadOnlyList<Devices.LaneDeviceStatus>? Devices { get; init; }
+
+    public MqttStatus? Mqtt { get; init; }
 }
 
 public sealed record FenceInfo(string HolderEdgeId, int HolderEpoch, DateTimeOffset At, string Source);

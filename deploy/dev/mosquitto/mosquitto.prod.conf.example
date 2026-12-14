@@ -1,0 +1,15 @@
+# ÖRNEK üretim yapılandırması (bulut sunucusunda). Sahadaki kutular aracıya istemci olarak, TLS ile bağlanır.
+# Parola dosyası: mosquitto_passwd -c /etc/mosquitto/passwd turnike-cloud ; her kutu için ayrı kullanıcı (edge kimliği).
+per_listener_settings true
+
+listener 8883
+certfile /etc/mosquitto/certs/server.crt
+keyfile  /etc/mosquitto/certs/server.key
+tls_version tlsv1.2
+allow_anonymous false
+password_file /etc/mosquitto/passwd
+acl_file /etc/mosquitto/acl
+
+max_packet_size 65536
+persistence true
+persistence_location /var/lib/mosquitto/

@@ -53,6 +53,9 @@ builder.Services.AddSingleton<CloudStore>();
 builder.Services.AddSingleton<IdentityStore>();
 builder.Services.AddSingleton<AuthorityStore>();
 builder.Services.AddSingleton<ReportStore>();
+builder.Services.AddSingleton<TelemetryStore>();
+builder.Services.AddSingleton<MqttBridge>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridge>());
 builder.Services.AddSingleton<LiveNotifier>();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<Turnike.Cloud.Integration.IntegrationStore>();
@@ -271,6 +274,14 @@ app.MapPost("/api/users/{userId:guid}/password", (Guid userId, ResetPasswordRequ
     return new { userId, reset = true };
 })).RequireAuthorization(Policies.TenantAdmin);
 
+// Kutuların MQTT telemetrisi (isteğe bağlı; MQTT kapalıysa boş liste).
+app.MapGet("/api/telemetry", (string? tenantId, HttpContext http, TelemetryStore t, MqttBridge mqtt) =>
+    Handle(() => Task.FromResult(new
+    {
+        mqtt = new { enabled = mqtt.Enabled, connected = mqtt.Connected, rejected = mqtt.Rejected },
+        edges = t.ForTenant(Caller.From(http.User).TenantFor(tenantId)),
+    }))).RequireAuthorization(Policies.Viewer);
+
 app.MapGet("/api/audit", (string? tenantId, long? before, int? limit, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
 {
     var c = Caller.From(http.User);
@@ -391,8 +402,10 @@ app.MapPost("/api/edge/exhibitions/{exhibitionId}/authority", (string exhibition
     var c = Caller.From(http.User);
     return Handle(async () =>
     {
-        var result = await a.ClaimAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), exhibitionId, claim, ct);
-        if (result.Verdict != AuthorityVerdicts.Holder || result.Epoch == claim.Epoch)
+        var (result, changed) = await a.ClaimAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), exhibitionId, claim, ct);
+        // Yalnız gerçek değişiklik bildirilir: her eşitlemedeki olağan teyit bildirilseydi kutular birbirini sonsuz
+        // eşitlemeye sokardı (bildirim → eşitleme → teyit → bildirim).
+        if (changed)
         {
             live.Notify(c.TenantId!, exhibitionId, LiveKinds.Authority);
         }

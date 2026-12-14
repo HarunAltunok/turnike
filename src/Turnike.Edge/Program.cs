@@ -73,6 +73,8 @@ builder.Services.AddHttpClient(CloudSync.HttpClientName, (sp, http) =>
 
 builder.Services.AddSingleton<LocalSessions>();
 builder.Services.AddSingleton<Turnike.Edge.Devices.DeviceHealth>();
+builder.Services.AddSingleton<EdgeMqttService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<EdgeMqttService>());
 builder.Services.AddSingleton<Turnike.Edge.Devices.DuplicateFilter>();
 builder.Services.AddSingleton<Turnike.Edge.Devices.GateCommander>();
 Turnike.Edge.Devices.GateCommander.Register(builder.Services);
@@ -206,7 +208,7 @@ admin.MapPost("/takeover/confirm-gap", (AccessController c, CancellationToken ct
 
 // ---- Durum ----
 var status = app.MapGet("/api/status", (AccessController c, CloudSync s, Turnike.Edge.Recovery.BackupManager b,
-    Turnike.Edge.Devices.DeviceHealth d) => c.Status() with { Sync = s.Status, Backup = b.Status, Devices = d.Snapshot() });
+    Turnike.Edge.Devices.DeviceHealth d, EdgeMqttService m) => c.Status() with { Sync = s.Status, Backup = b.Status, Devices = d.Snapshot(), Mqtt = m.Status });
 if (!edge.AllowAnonymousStatus)
 {
     status.RequireAuthorization(Roles.Viewer);
