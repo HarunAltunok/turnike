@@ -69,6 +69,12 @@ public sealed class EdgeOptions
 
     /// <summary>Cihaz bekleme sınırını bildirirse (X-Client-Timeout-Ms) karar bütçesinden düşülecek ağ ve gönderim payı.</summary>
     public int ClientBudgetMarginMs { get; set; } = 150;
+
+    /// <summary>
+    /// Edge içine gömülü MQTT aracısı (ESP32 gibi kapı cihazları için). Ayrı Mosquitto kurulumu gerekmez; Edge kapanınca
+    /// aracı da kapanır. HTTP cihaz yolu ile aynı karar çekirdeğini kullanır.
+    /// </summary>
+    public Devices.DeviceBrokerOptions DeviceBroker { get; set; } = new();
 }
 
 public sealed class LaneOptions
@@ -143,6 +149,12 @@ public sealed class CloudOptions
     public int MaxBackoffMs { get; set; } = 30000;
 
     public int RequestTimeoutMs { get; set; } = 10000;
+
+    /// <summary>
+    /// Buluta SignalR canlı kanalı (/hubs/edge): liste veya yetki değişince eşitleme hemen başlar. Kapalıysa yalnız
+    /// periyodik eşitleme çalışır (sonuç aynı, yalnız gecikme <see cref="IntervalMs"/> kadar).
+    /// </summary>
+    public bool Live { get; set; } = true;
 }
 
 public sealed class PolicyOptions

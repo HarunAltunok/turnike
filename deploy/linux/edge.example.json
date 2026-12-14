@@ -32,7 +32,8 @@
     "Cloud": {
       "BaseUrl": "https://bulut.ornek.com/",
       "ClientCertificatePath": "/etc/turnike/certs/edge-ist-01.pfx",
-      "ServerCaPath": ""
+      "ServerCaPath": "",
+      "Live": true
     },
     "Backup": {
       "Directory": "/var/backups/turnike-edge",
@@ -62,6 +63,16 @@
       "Username": "edge-ifm-1",
       "PasswordFile": "/etc/turnike/mqtt.pass"
     },
-    "TelemetryIntervalSeconds": 30
+    "TelemetryIntervalSeconds": 30,
+    "DeviceBroker": {
+      "Enabled": false,
+      "Port": 1883,
+      "BindAddress": "0.0.0.0",
+      "TlsPort": 8883,
+      "CertificatePath": "",
+      "CertificateKeyPath": "",
+      "CommandTtlMs": 3000,
+      "RequireAck": true
+    }
   }
 }

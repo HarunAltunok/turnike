@@ -495,6 +495,7 @@ app.MapGet("/api/exhibitions/{exhibitionId}/exports/passes.xlsx", async (string 
 }).RequireAuthorization(Policies.Operator);
 
 app.MapHub<LiveHub>(LiveHub.Path);
+app.MapHub<EdgeHub>(EdgeHub.Path);
 
 var version = typeof(CloudEntryPoint).Assembly
     .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)

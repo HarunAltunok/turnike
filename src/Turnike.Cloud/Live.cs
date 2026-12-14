@@ -45,6 +45,32 @@ public sealed class LiveHub(IdentityStore identity) : Hub
     }
 }
 
+/// <summary>
+/// Kutu kanalı (Master 6.4 "Cloud ↔ Edge: HTTPS + SignalR"). Edge kendi etkinliğini izler; bulut liste veya yetki
+/// değişince "changed" der, Edge HTTPS ile hemen eşitler. Bildirim yalnız haberdir: kaçarsa periyodik eşitleme aynı
+/// sonuca varır, bağlantı yeniden kurulunca Edge ayrıca bir eşitleme turu yapar. Yalnız kutu kimliği (mTLS veya
+/// geliştirme anahtarı) bağlanabilir; kutu yalnız kendi firmasının etkinliğini izleyebilir.
+/// </summary>
+[Authorize(Policy = Policies.Edge)]
+public sealed class EdgeHub(IdentityStore identity) : Hub
+{
+    public const string Path = "/hubs/edge";
+
+    public static string Group(string tenantId, string exhibitionId) => $"edge:{tenantId}:{exhibitionId}";
+
+    public async Task Watch(string exhibitionId)
+    {
+        var caller = Caller.From(Context.User!);
+        var tenant = await identity.ExhibitionTenantAsync(exhibitionId, Context.ConnectionAborted);
+        if (tenant is null || tenant != caller.TenantId)
+        {
+            throw new HubException("Etkinlik bulunamadı.");
+        }
+
+        await Groups.AddToGroupAsync(Context.ConnectionId, Group(tenant, exhibitionId), Context.ConnectionAborted);
+    }
+}
+
 public static class LiveKinds
 {
     public const string Events = "events";
@@ -58,7 +84,7 @@ public static class LiveKinds
 /// Bildirimleri etkinlik başına kısa pencerede birleştirir (yoğun saatte saniyede yüzlerce olay tek bildirim olur).
 /// Gönderim hatası işlemi etkilemez.
 /// </summary>
-public sealed class LiveNotifier(IHubContext<LiveHub> hub, ILogger<LiveNotifier> log, MqttBridge? mqtt = null)
+public sealed class LiveNotifier(IHubContext<LiveHub> hub, IHubContext<EdgeHub> edges, ILogger<LiveNotifier> log, MqttBridge? mqtt = null)
 {
     public static readonly TimeSpan Window = TimeSpan.FromMilliseconds(250);
 
@@ -102,8 +128,22 @@ public sealed class LiveNotifier(IHubContext<LiveHub> hub, ILogger<LiveNotifier>
             log.LogDebug(e, "Canlı bildirim gönderilemedi ({Group}).", group);
         }
 
-        // Kutulara da haber ver (MQTT açıksa): yalnız eşitlemeyi tetikleyen türler. Olay kabulü kutunun kendi işidir.
+        // Kutulara da haber ver: yalnız eşitlemeyi tetikleyen türler. Olay kabulü kutunun kendi işidir.
         var forEdges = kinds.Where(k => k is LiveKinds.List or LiveKinds.Authority).ToArray();
+        if (forEdges.Length > 0)
+        {
+            try
+            {
+                await edges.Clients.Group(EdgeHub.Group(tenantId, exhibitionId))
+                    .SendAsync("changed", new { exhibitionId, kinds = forEdges, at = DateTimeOffset.UtcNow }).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                log.LogDebug(e, "Kutu bildirimi gönderilemedi ({Group}).", group);
+            }
+        }
+
+        // İsteğe bağlı ikinci yol: MQTT açıksa aynı haber aracı üzerinden de gider.
         if (mqtt is { Enabled: true } && forEdges.Length > 0)
         {
             try

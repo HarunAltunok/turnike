@@ -314,6 +314,11 @@ public sealed class EdgeHost : WebApplicationFactory<EdgeEntryPoint>
                 services.AddHttpClient(CloudSync.HttpClientName)
                     .ConfigurePrimaryHttpMessageHandler(() => Cloud.Server.CreateHandler())
                     .AddHttpMessageHandler(() => new PassThrough(Network));
+                // Canlı kanal (SignalR) da aynı test sunucusundan ve ağ anahtarından geçer. TestServer WebSocket'i
+                // ayrı istemciyle desteklediği için uzun yoklama kullanılır.
+                services.AddSingleton(new CloudLiveTransport(
+                    () => new PassThrough(Network) { InnerHandler = Cloud.Server.CreateHandler() },
+                    Microsoft.AspNetCore.Http.Connections.HttpTransportType.LongPolling));
             }
         });
     }
@@ -410,6 +415,8 @@ public sealed class EdgeConfig
             ["Edge:Cloud:BaseUrl"] = withCloud ? "http://cloud.test/" : "",
             ["Edge:Cloud:ApiKey"] = withCloud ? CloudHost.EdgeKeys.First(k => k.EdgeId == EdgeId).Key : "",
             ["Edge:Cloud:BackgroundSync"] = "false",
+            // Canlı kanal testlerde kendiliğinden eşitleme tetiklemesin; ayrıca sınanır.
+            ["Edge:Cloud:Live"] = "false",
             ["Edge:Cloud:BatchSize"] = "500",
             ["Edge:StandalonePolicy:ReentryMode"] = StandaloneReentryMode,
             ["Logging:LogLevel:Default"] = "Warning",

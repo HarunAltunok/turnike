@@ -34,6 +34,11 @@ public static class Cli
               Soğuk yedeğe devralma: yeni kimlik ve daha yüksek dönemle geri yükler. Eski kutunun karar yolu
               kesildiği doğrulanmadan çalışmaz.
 
+          device simulate --lane <hat> --key <anahtar> --code <kod> [--code ...] [--host 127.0.0.1] [--port 1883]
+                          [--sensor] [--timeout-ms 1500] [--tls]
+              Sanal ESP32: Edge'in gömülü MQTT aracısına bağlanır, kodları okutur, açma iznini kurala göre uygular
+              (süresi geçmiş veya tekrar eden izni uygulamaz), teyit ve isteğe bağlı geçiş gönderir.
+
           new-key
               Rastgele erişim anahtarı yazdırır (Edge:DeviceKey, KioskKey, AdminKey, entegrasyon anahtarları).
 
@@ -68,6 +73,10 @@ public static class Cli
                     return Verify(a, output);
                 case "backup restore":
                     return RestoreCmd(a, output);
+                case "device simulate":
+                    return await VirtualDevice.RunAsync(a.Optional("host") ?? "127.0.0.1", a.Int("port", 1883), a.Required("lane"),
+                        a.Required("key"), a.All("code") is { Count: > 0 } codes ? codes : throw new ArgumentException("--code gerekli."),
+                        a.Optional("sensor") == "true", a.Int("timeout-ms", 1500), a.Optional("tls") == "true", output);
                 case "new-key":
                     output.WriteLine(Secrets.NewToken());
                     return 0;
@@ -280,7 +289,7 @@ public static class Cli
             }
 
             var two = words.Count >= 2 ? words[0] + " " + words[1] : null;
-            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen")
+            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen" or "device simulate")
             {
                 Command = two;
                 _positional.AddRange(words.Skip(2));

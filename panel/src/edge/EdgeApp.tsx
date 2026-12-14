@@ -80,6 +80,7 @@ function EdgeView({ s, now }: { s: EdgeStatus; now: number }) {
               <dt>Son liste çekme</dt><dd>{ago(s.sync.lastPullOk, now)}</dd>
               <dt>Son olay gönderme</dt><dd>{ago(s.sync.lastPushOk, now)}</dd>
               <dt>Son hata</dt><dd className={s.sync.lastError ? "bad" : ""}>{s.sync.lastError ?? "yok"}</dd>
+              {s.cloudLive?.enabled && <><dt>Canlı kanal (SignalR)</dt><dd className={s.cloudLive.connected ? "" : "warn"}>{s.cloudLive.connected ? "bağlı" : "kopuk, periyodik eşitleme sürüyor"}</dd></>}
               {s.sync.authority && <><dt>Bulutun yetki görüşü</dt><dd>{verdictLabel[s.sync.authority.verdict] ?? s.sync.authority.verdict} · {s.sync.authority.holderEdgeId} (dönem {s.sync.authority.epoch})</dd></>}
             </dl>
           )}
@@ -106,18 +107,39 @@ function EdgeView({ s, now }: { s: EdgeStatus; now: number }) {
           <h2>Hatlar</h2>
           <p className="note">Hat tanımları kutunun yapılandırma dosyasındadır (edge.json, Lanes); değişiklik servis yeniden başlatılınca geçerli olur.</p>
           <table>
-            <thead><tr><th>Hat</th><th>Yön</th><th>Grup</th><th>Sensör</th></tr></thead>
+            <thead><tr><th>Hat</th><th>Yön</th><th>Grup</th><th>Sensör</th><th>Cihaz</th><th>Kapı komutu</th></tr></thead>
             <tbody>
-              {s.lanes.map((l) => (
-                <tr key={l.laneId}>
-                  <td><strong>{l.laneId}</strong></td>
-                  <td>{directionLabel[l.direction] ?? l.direction}</td>
-                  <td>{l.gateGroup}</td>
-                  <td>{l.sensor === "Correlated" ? "İlişkili" : "Yok (tahmini)"}</td>
-                </tr>
-              ))}
+              {s.lanes.map((l) => {
+                const d = s.devices?.find((x) => x.laneId === l.laneId);
+                const failed = d ? d.commandsNotApplied + d.commandsUnknown + d.commandsExpired : 0;
+                return (
+                  <tr key={l.laneId}>
+                    <td><strong>{l.laneId}</strong></td>
+                    <td>{directionLabel[l.direction] ?? l.direction}</td>
+                    <td>{l.gateGroup}</td>
+                    <td>{l.sensor === "Correlated" ? "İlişkili" : "Yok (tahmini)"}</td>
+                    <td>
+                      {d?.online === true && <span>MQTT bağlı{d.firmware ? ` · ${d.firmware}` : ""}</span>}
+                      {d?.online === false && <span className="warn">MQTT kopuk · {ago(d.onlineChangedAt, now)}</span>}
+                      {d?.online == null && <span className="muted">son temas {ago(d?.lastContact ?? null, now)}</span>}
+                      {d && d.authFailures > 0 && <div className="bad">{d.authFailures} hatalı anahtar</div>}
+                    </td>
+                    <td>
+                      {d && d.commandsDelivered + failed === 0 && <span className="muted">—</span>}
+                      {d && d.commandsDelivered + failed > 0 && <span className={failed > 0 ? "warn" : ""}>{d.commandsDelivered} teyitli{failed > 0 ? ` · ${failed} sorunlu` : ""}</span>}
+                      {d?.lastCommandError && <div className="muted">{d.lastCommandError}</div>}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+          {s.deviceBroker?.enabled && (
+            <p className="note">
+              Cihaz MQTT aracısı: {s.deviceBroker.running ? `dinliyor (${[s.deviceBroker.port, s.deviceBroker.tlsPort && `TLS ${s.deviceBroker.tlsPort}`].filter(Boolean).join(", ")})` : `çalışmıyor${s.deviceBroker.lastError ? ": " + s.deviceBroker.lastError : ""}`}
+              {" · "}{s.deviceBroker.connectedDevices} bağlı cihaz{s.deviceBroker.rejected > 0 ? ` · ${s.deviceBroker.rejected} reddedilen istek` : ""}
+            </p>
+          )}
         </section>
         <section>
           <h2>Son kararlar</h2>
