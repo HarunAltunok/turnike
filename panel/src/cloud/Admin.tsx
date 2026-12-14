@@ -36,6 +36,7 @@ export function ExhibitionsTab({ ctx, exhibitions, onCreated }: { ctx: Ctx; exhi
           </tbody>
         </table>
       </section>
+      {ctx.exhibition && <RetentionPanel ctx={ctx} />}
       {ctx.isAdmin && (
         <section>
           <h2>Yeni etkinlik</h2>
@@ -491,5 +492,59 @@ export function PlatformTab({ ctx, tenants, reloadTenants }: { ctx: Ctx; tenants
         }} />
       </section>
     </>
+  );
+}
+
+type RetentionView = {
+  exhibitionId: string; purgeAfter: string | null; approvedBy: string | null; note: string | null; lastDay: string;
+  purgedAt: string | null; purgedBy: string | null; counts: Record<string, number> | null;
+};
+
+/** KVKK saklama (Master 12.5): silme tarihi, onaylayan, tamamlanma kanıtı. */
+function RetentionPanel({ ctx }: { ctx: Ctx }) {
+  const r = useResource((s) => ctx.api.get<RetentionView>(`/api/exhibitions/${encodeURIComponent(ctx.exhibition)}/retention`, s), [ctx.api, ctx.exhibition]);
+  const [date, setDate] = useState("");
+  const [approver, setApprover] = useState("");
+  const [note, setNote] = useState("");
+  const [confirmId, setConfirmId] = useState("");
+  const v = r.data;
+  return (
+    <section>
+      <h2>Kişisel veri saklama · {ctx.exhibition}</h2>
+      <p className="note">
+        Etkinlik bitince bilet kodları, referanslar ve kişiye bağlanabilecek hareket kayıtları silinir; kimliksiz kapanış raporu ve silme
+        kanıtı kalır. Sabit yasal süre varsayılmaz: tarihi ve onaylayan kişiyi organizatörün veri sorumlusuyla belirleyin. Silme geri alınamaz.
+      </p>
+      <ErrorNote error={r.error} />
+      {v && (
+        <dl>
+          <dt>Son etkinlik günü</dt><dd>{v.lastDay}</dd>
+          <dt>Silme tarihi</dt><dd className={v.purgeAfter ? "" : "warn"}>{v.purgeAfter ?? "belirlenmedi (canlıya geçiş koşulu)"}</dd>
+          {v.approvedBy && <><dt>Onaylayan</dt><dd>{v.approvedBy}{v.note ? ` · ${v.note}` : ""}</dd></>}
+          {v.purgedAt && <><dt>Silindi</dt><dd>{dateTime(v.purgedAt)} · {v.purgedBy}</dd></>}
+          {v.counts && <><dt>Kanıt</dt><dd>{Object.entries(v.counts).map(([k, n]) => `${k}: ${n}`).join(" · ")}</dd></>}
+        </dl>
+      )}
+      {v && !v.purgedAt && ctx.isAdmin && (
+        <>
+          <div className="form-grid">
+            <Field label="Silme tarihi" hint="Son günden sonra"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+            <Field label="Onaylayan"><input value={approver} onChange={(e) => setApprover(e.target.value)} placeholder="Veri sorumlusu adı" /></Field>
+            <Field label="Not"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Dayanak, sözleşme maddesi" /></Field>
+          </div>
+          <Action label="Kaydet" kind="primary" disabled={!date || !approver.trim()} run={async () => {
+            await ctx.api.put(`/api/exhibitions/${encodeURIComponent(ctx.exhibition)}/retention`, { purgeAfter: date, approvedBy: approver, note: note || null });
+            r.reload();
+          }} />
+          <h3>Şimdi sil</h3>
+          <p className="note">Yalnız etkinlik bittikten sonra. Onay için etkinlik kimliğini yazın.</p>
+          <div className="ops">
+            <input value={confirmId} onChange={(e) => setConfirmId(e.target.value)} placeholder={ctx.exhibition} />
+            <Action label="Kişisel veriyi sil" kind="danger" disabled={confirmId !== ctx.exhibition} confirm="Geri alınamaz."
+              run={async () => { await ctx.api.post(`/api/exhibitions/${encodeURIComponent(ctx.exhibition)}/purge`, { confirm: confirmId }); r.reload(); }} />
+          </div>
+        </>
+      )}
+    </section>
   );
 }

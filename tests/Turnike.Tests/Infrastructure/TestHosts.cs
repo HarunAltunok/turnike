@@ -177,6 +177,7 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
                 ["Cloud:Integration:PublishDelayMs"] = "200",
                 // Alarm gözlemcisi testlerde kendiliğinden çalışmaz; ayrıca sınanır (EvaluateOnceAsync).
                 ["Cloud:Monitoring:Enabled"] = "false",
+                ["Cloud:Retention:AutoPurge"] = "false",
                 ["Logging:LogLevel:Default"] = "Warning",
             };
             for (var i = 0; i < EdgeKeys.Count; i++)

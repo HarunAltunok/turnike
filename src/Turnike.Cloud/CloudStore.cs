@@ -293,6 +293,10 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
             }
 
             (version, snapshot) = (r.GetInt64(0), r.GetString(1));
+            if (snapshot.Length == 0)
+            {
+                throw new CloudRequestException(410, Retention.PurgedMessage);
+            }
         }
 
         if (edgeId is not null)
@@ -883,17 +887,21 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
 
     internal static async Task LockExhibitionAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string exhibitionId, CancellationToken ct)
     {
-        await using var cmd = new NpgsqlCommand("SELECT 1 FROM exhibitions WHERE exhibition_id=$1 FOR UPDATE", conn, tx);
+        await using var cmd = new NpgsqlCommand("SELECT purged_at IS NOT NULL FROM exhibitions WHERE exhibition_id=$1 FOR UPDATE", conn, tx);
         cmd.Parameters.AddWithValue(exhibitionId);
-        if (await cmd.ExecuteScalarAsync(ct) is null)
+        switch (await cmd.ExecuteScalarAsync(ct))
         {
-            throw new CloudRequestException(404, "Etkinlik bulunamadı.");
+            case null:
+                throw new CloudRequestException(404, "Etkinlik bulunamadı.");
+            case true:
+                throw new CloudRequestException(409, Retention.PurgedMessage);
         }
     }
 
     private static async Task<HashSet<string>> TenantExhibitionsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, CancellationToken ct)
     {
-        await using var cmd = new NpgsqlCommand("SELECT exhibition_id FROM exhibitions WHERE tenant_id=$1", conn, tx);
+        // Verisi silinmiş etkinliğe yeni olay kabul edilmez (kutuda kalır, inceleme gerektirir).
+        await using var cmd = new NpgsqlCommand("SELECT exhibition_id FROM exhibitions WHERE tenant_id=$1 AND purged_at IS NULL", conn, tx);
         cmd.Parameters.AddWithValue(tenantId);
         var set = new HashSet<string>(StringComparer.Ordinal);
         await using var r = await cmd.ExecuteReaderAsync(ct);

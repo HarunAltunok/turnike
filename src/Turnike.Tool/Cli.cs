@@ -39,6 +39,11 @@ public static class Cli
               Sanal ESP32: Edge'in gömülü MQTT aracısına bağlanır, kodları okutur, açma iznini kurala göre uygular
               (süresi geçmiş veya tekrar eden izni uygulamaz), teyit ve isteğe bağlı geçiş gönderir.
 
+          edge wipe --db <edge.db> [--backups <dizin>] [--force-unsynced]
+              Etkinlik sonrası kutudaki yerel kopyayı siler (KVKK, Master 12.5): veritabanı, WAL/SHM ve istenirse yedekler.
+              Buluta gönderilmemiş veya çakışmalı olay varsa çalışmaz. Silinenlerin özetini kanıt olarak yazdırır.
+              Hizmet durdurulmuş olmalı.
+
           new-key
               Rastgele erişim anahtarı yazdırır (Edge:DeviceKey, KioskKey, AdminKey, entegrasyon anahtarları).
 
@@ -77,6 +82,8 @@ public static class Cli
                     return await VirtualDevice.RunAsync(a.Optional("host") ?? "127.0.0.1", a.Int("port", 1883), a.Required("lane"),
                         a.Required("key"), a.All("code") is { Count: > 0 } codes ? codes : throw new ArgumentException("--code gerekli."),
                         a.Optional("sensor") == "true", a.Int("timeout-ms", 1500), a.Optional("tls") == "true", output);
+                case "edge wipe":
+                    return EdgeWipe(a, output);
                 case "new-key":
                     output.WriteLine(Secrets.NewToken());
                     return 0;
@@ -216,6 +223,74 @@ public static class Cli
         }
     }
 
+    private static int EdgeWipe(Args a, TextWriter o)
+    {
+        var db = Path.GetFullPath(a.Required("db"));
+        if (!File.Exists(db))
+        {
+            throw new FileNotFoundException("Veritabanı bulunamadı.", db);
+        }
+
+        long pending, conflict, tickets, events;
+        string? edgeId;
+        var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = db, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, Pooling = false }.ToString();
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection(cs))
+        {
+            conn.Open();
+            long Count(string sql)
+            {
+                using var c = conn.CreateCommand();
+                c.CommandText = sql;
+                return Convert.ToInt64(c.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            pending = Count("SELECT count(*) FROM outbox WHERE status = 0");
+            conflict = Count("SELECT count(*) FROM outbox WHERE status = 2");
+            tickets = Count("SELECT count(*) FROM tickets");
+            events = Count("SELECT count(*) FROM outbox");
+            using var m = conn.CreateCommand();
+            m.CommandText = "SELECT value FROM meta WHERE key = 'edge_id'";
+            edgeId = m.ExecuteScalar() as string;
+        }
+
+        if ((pending > 0 || conflict > 0) && a.Optional("force-unsynced") != "true")
+        {
+            throw new InvalidOperationException(
+                $"Buluta ulaşmamış {pending} olay ve {conflict} çakışmalı olay var. Önce eşitleyin ve çakışmaları inceleyin " +
+                "(bilerek kaybetmek için --force-unsynced).");
+        }
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        var removed = new List<string>();
+        foreach (var f in new[] { db, db + "-wal", db + "-shm", db + "-journal" })
+        {
+            if (File.Exists(f))
+            {
+                File.Delete(f);
+                removed.Add(f);
+            }
+        }
+
+        if (a.Optional("backups") is { } dir && Directory.Exists(dir))
+        {
+            foreach (var f in Directory.EnumerateFiles(dir))
+            {
+                File.Delete(f);
+                removed.Add(f);
+            }
+        }
+
+        o.WriteLine($"Kutu {edgeId ?? "?"} yerel verisi silindi · {DateTimeOffset.UtcNow:u}");
+        o.WriteLine($"Bilet {tickets}, olay {events} (gönderilmemiş {pending}, çakışmalı {conflict})");
+        foreach (var f in removed)
+        {
+            o.WriteLine("  silindi: " + f);
+        }
+
+        o.WriteLine("Not: SSD'de dosya silme fiziksel imha değildir; disk şifrelemesi veya cihaz imhası ayrıca değerlendirilir.");
+        return 0;
+    }
+
     private static int RestoreCmd(Args a, TextWriter o)
     {
         var r = Turnike.Edge.Recovery.Restore.Run(new Turnike.Edge.Recovery.RestoreRequest(
@@ -289,7 +364,7 @@ public static class Cli
             }
 
             var two = words.Count >= 2 ? words[0] + " " + words[1] : null;
-            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen" or "device simulate")
+            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen" or "device simulate" or "edge wipe")
             {
                 Command = two;
                 _positional.AddRange(words.Skip(2));
