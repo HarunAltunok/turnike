@@ -1071,6 +1071,18 @@ public sealed class AccessController
         }
     }
 
+    /// <summary>Karar kilidi verilen sürede alınabiliyor mu (bekçi için; disk veya ağ kullanmaz).</summary>
+    public bool Ping(TimeSpan timeout)
+    {
+        if (!_gate.Wait(timeout))
+        {
+            return false;
+        }
+
+        _gate.Release();
+        return true;
+    }
+
     /// <summary>Saha sorumlusu devralma boşluğunu inceledi; kesin tekrar engeli yeniden uygulanır.</summary>
     public async Task ConfirmTakeoverGapAsync(CancellationToken ct = default)
     {

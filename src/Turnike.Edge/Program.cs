@@ -6,7 +6,23 @@ using Turnike.Core;
 using Turnike.Core.Security;
 using Turnike.Edge;
 
-var builder = WebApplication.CreateBuilder(args);
+// Windows hizmeti olarak çalışırken çalışma dizini system32'dir; içerik kökü uygulama dizini olmalı (wwwroot, göreli yollar).
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    // Paketli kurulumda (TURNIKE_CONFIG verilmiş) da içerik kökü uygulama dizinidir; elle başlatılınca da panel ve appsettings bulunur.
+    ContentRootPath = Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService()
+        || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TURNIKE_CONFIG")) ? AppContext.BaseDirectory : null,
+});
+
+// Sahada yapılandırma uygulama dizininde değil /etc/turnike (Linux) veya ProgramData (Windows) altında durur.
+// Ortam değişkenleri ve komut satırı dosyayı ezer (ör. sertifika parolası ortamdan verilir).
+if (Environment.GetEnvironmentVariable("TURNIKE_CONFIG") is { Length: > 0 } configFile)
+{
+    builder.Configuration.AddJsonFile(configFile, optional: false, reloadOnChange: false);
+    builder.Configuration.AddEnvironmentVariables();
+    builder.Configuration.AddCommandLine(args);
+}
 
 // Sahada Ubuntu'da systemd, Windows'ta Windows hizmeti olarak çalışır (Master 6.3). Docker gerekmez.
 builder.Services.AddSystemd();
@@ -19,6 +35,15 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<StorageFaultInjector>();
+builder.Services.PostConfigure<EdgeOptions>(o =>
+{
+    // Göreli yollar içerik köküne göre çözülür (hizmetin çalışma dizinine göre değil).
+    o.DatabasePath = Path.GetFullPath(o.DatabasePath, builder.Environment.ContentRootPath);
+    if (!string.IsNullOrEmpty(o.Backup.Directory))
+    {
+        o.Backup.Directory = Path.GetFullPath(o.Backup.Directory, builder.Environment.ContentRootPath);
+    }
+});
 builder.Services.AddSingleton(sp => new EdgeStore(
     sp.GetRequiredService<IOptions<EdgeOptions>>().Value.DatabasePath,
     sp.GetRequiredService<StorageFaultInjector>()));
@@ -26,6 +51,7 @@ builder.Services.AddSingleton<AccessController>();
 builder.Services.AddSingleton<CloudSync>();
 builder.Services.AddHostedService<CloudSyncService>();
 builder.Services.AddHostedService<SweepService>();
+builder.Services.AddHostedService<WatchdogService>();
 builder.Services.AddSingleton<Turnike.Edge.Recovery.BackupManager>();
 builder.Services.AddHostedService<Turnike.Edge.Recovery.BackupService>();
 builder.Services.AddHttpClient(CloudSync.HttpClientName, (sp, http) =>
@@ -62,9 +88,16 @@ builder.Services.AddRateLimiter(r =>
 var app = builder.Build();
 
 var edgeOptions = app.Services.GetRequiredService<IOptions<EdgeOptions>>().Value;
-if (edgeOptions.RequireKeys && new[] { edgeOptions.DeviceKey, edgeOptions.KioskKey, edgeOptions.AdminKey }.Any(string.IsNullOrEmpty))
+if (edgeOptions.RequireKeys)
 {
-    throw new InvalidOperationException("Edge:DeviceKey, Edge:KioskKey ve Edge:AdminKey dolu olmalı (geliştirmede Edge:RequireKeys=false).");
+    var keys = new[] { edgeOptions.DeviceKey, edgeOptions.KioskKey, edgeOptions.AdminKey };
+    if (keys.Any(string.IsNullOrEmpty))
+        throw new InvalidOperationException("Edge:DeviceKey, Edge:KioskKey ve Edge:AdminKey dolu olmalı (geliştirmede Edge:RequireKeys=false).");
+    // Örnek yapılandırmadaki yer tutucularla ve kısa anahtarlarla sahaya çıkılmaz.
+    if (keys.Any(k => k!.StartsWith("DEGISTIRIN", StringComparison.OrdinalIgnoreCase) || k!.Length < 16))
+        throw new InvalidOperationException("Edge anahtarları örnek değerde ya da 16 karakterden kısa. 'turnike-tool new-key' ile üretilmiş rastgele anahtar kullanın.");
+    if (edgeOptions.Users.Any(u => !u.PasswordHash.StartsWith("pbkdf2-", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Edge:Users içinde parola özeti geçersiz kullanıcı var ('turnike-tool hash-password' çıktısını yazın).");
 }
 
 // Liste, durumlar ve kuyruk yüklenmeden istek kabul edilmez.
@@ -178,7 +211,10 @@ if (!edge.AllowAnonymousStatus)
     status.RequireAuthorization(Roles.Viewer);
 }
 
-app.MapGet("/health/live", () => Results.Ok(new { live = true }));
+var version = typeof(EdgeEntryPoint).Assembly
+    .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+    .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "dev";
+app.MapGet("/health/live", () => Results.Ok(new { live = true, version }));
 app.MapGet("/health/ready", (AccessController c) =>
     c.Ready ? Results.Ok(new { ready = true }) : Results.Json(new { ready = false }, statusCode: 503));
 

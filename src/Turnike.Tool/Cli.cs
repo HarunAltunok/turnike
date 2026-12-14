@@ -34,6 +34,9 @@ public static class Cli
               Soğuk yedeğe devralma: yeni kimlik ve daha yüksek dönemle geri yükler. Eski kutunun karar yolu
               kesildiği doğrulanmadan çalışmaz.
 
+          new-key
+              Rastgele erişim anahtarı yazdırır (Edge:DeviceKey, KioskKey, AdminKey, entegrasyon anahtarları).
+
           hash-password [--iterations N]
               Standart girdiden parolayı okur, PBKDF2 özetini yazar (Edge:Users:N:PasswordHash için).
         """;
@@ -65,6 +68,9 @@ public static class Cli
                     return Verify(a, output);
                 case "backup restore":
                     return RestoreCmd(a, output);
+                case "new-key":
+                    output.WriteLine(Secrets.NewToken());
+                    return 0;
                 case "hash-password":
                 {
                     var password = (await input.ReadLineAsync())?.TrimEnd('\r', '\n');
