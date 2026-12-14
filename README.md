@@ -41,6 +41,16 @@ curl -s -H Content-Type:application/json localhost:5080/api/lanes/G1/scan -d '{"
 curl -s localhost:5080/api/status
 ```
 
+## Panel
+
+```bash
+cd panel && npm install
+npm run dev          # http://localhost:5173 (Edge ve bulut vekille bağlanır)
+npm run build:edge   # Edge'in wwwroot klasörüne derler; Edge adresinden internetsiz açılır
+```
+
+![Yerel Edge görünümü](docs/img/panel-edge.png)
+
 ## Testler
 
 ```bash

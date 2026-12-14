@@ -480,3 +480,5 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+src/Turnike.Edge/wwwroot/
+src/Turnike.Edge/data/
