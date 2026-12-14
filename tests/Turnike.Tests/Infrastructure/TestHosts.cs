@@ -175,6 +175,8 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
                 ["Cloud:Webhooks:PollMilliseconds"] = "100",
                 ["Cloud:Webhooks:TimeoutSeconds"] = "3",
                 ["Cloud:Integration:PublishDelayMs"] = "200",
+                // Alarm gözlemcisi testlerde kendiliğinden çalışmaz; ayrıca sınanır (EvaluateOnceAsync).
+                ["Cloud:Monitoring:Enabled"] = "false",
                 ["Logging:LogLevel:Default"] = "Warning",
             };
             for (var i = 0; i < EdgeKeys.Count; i++)

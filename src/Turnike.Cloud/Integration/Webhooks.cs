@@ -19,9 +19,10 @@ public static class WebhookCategories
     public const string List = "list";
     public const string Review = "review";
     public const string Authority = "authority";
+    public const string Alarm = "alarm";
     public const string Ping = "ping";
 
-    public static readonly IReadOnlyList<string> All = [Pass, Ticket, List, Review, Authority];
+    public static readonly IReadOnlyList<string> All = [Pass, Ticket, List, Review, Authority, Alarm];
 
     public static bool IsKnown(string c) => All.Contains(c, StringComparer.Ordinal);
 }

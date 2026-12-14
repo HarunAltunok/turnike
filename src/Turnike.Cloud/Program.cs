@@ -57,6 +57,9 @@ builder.Services.AddSingleton<TelemetryStore>();
 builder.Services.AddSingleton<MqttBridge>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<MqttBridge>());
 builder.Services.AddSingleton<LiveNotifier>();
+builder.Services.AddSingleton<MonitoringStore>();
+builder.Services.AddSingleton<AlarmMonitor>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AlarmMonitor>());
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<Turnike.Cloud.Integration.IntegrationStore>();
 builder.Services.AddSingleton<Turnike.Cloud.Integration.WebhookSecretProtector>();
@@ -282,6 +285,24 @@ app.MapGet("/api/telemetry", (string? tenantId, HttpContext http, TelemetryStore
         edges = t.ForTenant(Caller.From(http.User).TenantFor(tenantId)),
     }))).RequireAuthorization(Policies.Viewer);
 
+// ---- İzleme ve alarm (Master 14.2) ----
+app.MapGet("/api/alarms", (string? tenantId, bool? open, string? exhibitionId, int? limit, HttpContext http, MonitoringStore m,
+    CancellationToken ct) => Handle(() => m.ListAsync(Caller.From(http.User).TenantFor(tenantId), open ?? false, exhibitionId, limit ?? 200, ct)))
+    .RequireAuthorization(Policies.Viewer);
+
+app.MapPost("/api/alarms/{alarmId:long}/ack", (long alarmId, AckAlarmRequest r, HttpContext http, MonitoringStore m, IdentityStore id,
+    CancellationToken ct) => Handle(async () =>
+{
+    var c = Caller.From(http.User);
+    var tenant = c.TenantFor(r.TenantId);
+    var result = await m.AcknowledgeAsync(tenant, alarmId, c.Actor, r.Note?.Trim(), ct);
+    await id.AuditAsync(tenant, c.Actor, "alarm_ack", alarmId.ToString(System.Globalization.CultureInfo.InvariantCulture), r.Note, Ip(http), ct);
+    return result;
+})).RequireAuthorization(Policies.Operator);
+
+app.MapGet("/api/edge-health", (string? tenantId, HttpContext http, MonitoringStore m, CancellationToken ct) =>
+    Handle(() => m.HealthAsync(Caller.From(http.User).TenantFor(tenantId), ct))).RequireAuthorization(Policies.Viewer);
+
 app.MapGet("/api/audit", (string? tenantId, long? before, int? limit, HttpContext http, IdentityStore id, CancellationToken ct) => Handle(async () =>
 {
     var c = Caller.From(http.User);
@@ -412,6 +433,12 @@ app.MapPost("/api/edge/exhibitions/{exhibitionId}/authority", (string exhibition
 
         return result;
     });
+}).RequireAuthorization(Policies.Edge);
+
+app.MapPost("/api/edge/heartbeat", (EdgeHeartbeat h, HttpContext http, MonitoringStore m, CancellationToken ct) =>
+{
+    var c = Caller.From(http.User);
+    return Handle(() => m.RecordHeartbeatAsync(c.TenantId!, c.EdgeId!, h, ct));
 }).RequireAuthorization(Policies.Edge);
 
 app.MapGet("/api/edge/whoami", (HttpContext http) =>

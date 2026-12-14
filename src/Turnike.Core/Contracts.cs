@@ -151,6 +151,39 @@ public sealed record TicketStateDto(
 /// <summary>Edge'in buluta bildirdiği yetki dönemi.</summary>
 /// <param name="TakeoverFrom">Devralan kutuda "eskiKutu:dönem" (geri yüklenen yedeğin sahibi).</param>
 /// <param name="TakeoverAt">Devralmanın sahadaki zamanı; çevrimdışı devirde yetki bu andan itibaren yeni kutudadır.</param>
+/// <summary>
+/// Kutunun sağlık sinyali (Master 14.2): HTTPS ile düzenli aralıkla. Bulut, kayıp sinyalden ve içerikten alarm üretir.
+/// Eşitlemeden bağımsız gönderilir; büyük liste indirme sürerken de sinyal kesilmez.
+/// </summary>
+public sealed record EdgeHeartbeat(
+    string EdgeId,
+    string ExhibitionId,
+    DateTimeOffset At,
+    string Version,
+    bool Ready,
+    IReadOnlyList<string> NotReady,
+    bool ClockTrusted,
+    bool StorageHealthy,
+    int Epoch,
+    bool Fenced,
+    long ListVersion,
+    int OutboxPending,
+    DateTimeOffset? OldestPendingAt,
+    DateTimeOffset? LastPushOk,
+    bool BackupEnabled,
+    DateTimeOffset? LastBackupAt,
+    int BackupIntervalMinutes,
+    long? DiskFreeBytes,
+    double LatencyP95Ms,
+    IReadOnlyList<LaneHeartbeat> Lanes);
+
+/// <param name="ExpiredWithoutPassage">Sensörlü hatta son doğrulanmış geçişten beri süresi dolan izin sayısı.
+/// Sürekli artıyorsa sensör veya eşleme bozulmuş olabilir (Master 14.2).</param>
+public sealed record LaneHeartbeat(string LaneId, bool Sensor, DateTimeOffset? LastContact, bool? Online, long CommandFailures,
+    long AuthFailures, int ExpiredWithoutPassage);
+
+public sealed record HeartbeatResponse(DateTimeOffset ServerTime);
+
 public sealed record AuthorityClaim(int Epoch, string? TakeoverFrom = null, DateTimeOffset? TakeoverAt = null);
 
 /// <summary>

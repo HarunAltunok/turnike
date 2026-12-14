@@ -58,7 +58,24 @@ export const webhookCategories: { id: string; label: string }[] = [
   { id: "list", label: "Liste yayını" },
   { id: "review", label: "İnceleme kaydı" },
   { id: "authority", label: "Karar yetkisi değişimi" },
+  { id: "alarm", label: "Alarm (açılış ve kapanış)" },
 ];
+
+export const alarmKindLabel: Record<string, string> = {
+  edge_missing: "Kutu yok",
+  edge_silent: "Kutu sessiz",
+  edge_not_ready: "Kutu girişe hazır değil",
+  storage: "Depolama hatası",
+  clock: "Saat sorunu",
+  sync_backlog: "Eşitleme gecikmesi",
+  stale_list: "Eski liste",
+  disk_low: "Disk az",
+  backup_stale: "Yedek eski",
+  latency: "Yanıt süresi yüksek",
+  lane_offline: "Kapı kartı kopuk",
+  lane_commands: "Kapı komutu sorunu",
+  sensor_suspect: "Sensör şüpheli",
+};
 
 export const deliveryStatusLabel: Record<string, string> = {
   pending: "Bekliyor", sending: "Gönderiliyor", delivered: "Teslim edildi", failed: "Reddedildi", dead: "Denemeler tükendi", skipped: "Atlandı",

@@ -9,11 +9,13 @@ import { Action, Counts, Decisions, Empty, ErrorNote, Field, Freshness, dateTime
 import { ListTab } from "./Imports";
 import { AuditTab, ExhibitionsTab, IntegrationsTab, PlatformTab, UsersTab } from "./Admin";
 import { enc, type Ctx, type Revisions } from "./ctx";
+import { AlarmBanner, AlarmsTab, EdgeHealthTable, useOpenAlarms } from "./Alarms";
 
-type Tab = "overview" | "list" | "reviews" | "field" | "report" | "exhibitions" | "integrations" | "users" | "audit" | "platform";
+type Tab = "overview" | "alarms" | "list" | "reviews" | "field" | "report" | "exhibitions" | "integrations" | "users" | "audit" | "platform";
 
 const tabs: { id: Tab; label: string; need: string; needsExhibition: boolean }[] = [
   { id: "overview", label: "Genel bakış", need: "viewer", needsExhibition: true },
+  { id: "alarms", label: "Alarmlar", need: "viewer", needsExhibition: false },
   { id: "list", label: "Liste ve biletler", need: "viewer", needsExhibition: true },
   { id: "reviews", label: "İnceleme", need: "viewer", needsExhibition: true },
   { id: "field", label: "Saha ve yetki", need: "viewer", needsExhibition: true },
@@ -25,7 +27,7 @@ const tabs: { id: Tab; label: string; need: string; needsExhibition: boolean }[]
   { id: "platform", label: "Platform", need: "platform_admin", needsExhibition: false },
 ];
 
-const zero: Revisions = { events: 0, list: 0, tickets: 0, reviews: 0, authority: 0 };
+const zero: Revisions = { events: 0, list: 0, tickets: 0, reviews: 0, authority: 0, alarms: 0 };
 
 export function CloudApp({ base }: { base: string }) {
   const scope = `cloud:${base}`;
@@ -82,6 +84,20 @@ function Shell({ api, session, logout }: { api: Api; session: Session; logout: (
     isAdmin: atLeast(me.data.role, "tenant_admin"),
     refresh: () => setRev((r) => ({ ...r, list: r.list + 1, events: r.events + 1 })),
   };
+  return <Body ctx={ctx} tab={tab} chooseTab={chooseTab} live={live} isPlatform={isPlatform} tenant={tenant} tenants={tenants.data ?? []}
+    reloadTenants={tenants.reload} chooseTenant={chooseTenant} exhibitions={exhibitions} choose={choose} setExRev={setExRev} logout={logout} />;
+}
+
+function Body({ ctx, tab, chooseTab, live, isPlatform, tenant, tenants, reloadTenants, chooseTenant, exhibitions, choose, setExRev, logout }: {
+  ctx: Ctx; tab: Tab; chooseTab: (t: Tab) => void; live: ReturnType<typeof useLive>; isPlatform: boolean; tenant: string | null;
+  tenants: Tenant[]; reloadTenants: () => void; chooseTenant: (t: string) => void;
+  exhibitions: { data: Exhibition[] | null; error: string | null }; choose: (id: string) => void;
+  setExRev: (f: (r: number) => number) => void; logout: () => void;
+}) {
+  const { api, exhibition } = ctx;
+  const me = { data: ctx.me };
+  const tenantsData = { data: tenants, reload: reloadTenants };
+  const alarms = useOpenAlarms(ctx);
   const visible = tabs.filter((t) => atLeast(me.data!.role, t.need));
   const current = visible.find((t) => t.id === tab) ?? visible[0];
   const noExhibition = current.needsExhibition && !exhibition;
@@ -98,7 +114,7 @@ function Shell({ api, session, logout }: { api: Api; session: Session; logout: (
           <Field label="Firma">
             <select value={tenant ?? ""} onChange={(e) => chooseTenant(e.target.value)}>
               <option value="">Seçin…</option>
-              {tenants.data?.map((t) => <option key={t.tenantId} value={t.tenantId}>{t.name} ({t.tenantId})</option>)}
+              {tenantsData.data.map((t) => <option key={t.tenantId} value={t.tenantId}>{t.name} ({t.tenantId})</option>)}
             </select>
           </Field>
         )}
@@ -116,8 +132,10 @@ function Shell({ api, session, logout }: { api: Api; session: Session; logout: (
         ))}
       </nav>
       <ErrorNote error={exhibitions.error} />
+      {current.id !== "alarms" && <AlarmBanner alarms={alarms.data} onOpen={() => chooseTab("alarms")} />}
       {noExhibition && <section><p className="muted">Önce bir etkinlik seçin veya oluşturun (Etkinlikler).</p></section>}
       {!noExhibition && current.id === "overview" && <Overview ctx={ctx} live={live === "live"} />}
+      {current.id === "alarms" && <AlarmsTab ctx={ctx} open={alarms} />}
       {!noExhibition && current.id === "list" && <ListTab ctx={ctx} />}
       {!noExhibition && current.id === "reviews" && <Reviews ctx={ctx} />}
       {!noExhibition && current.id === "field" && <FieldTab ctx={ctx} />}
@@ -126,7 +144,7 @@ function Shell({ api, session, logout }: { api: Api; session: Session; logout: (
       {current.id === "integrations" && <IntegrationsTab ctx={ctx} exhibitions={exhibitions.data ?? []} />}
       {current.id === "users" && <UsersTab ctx={ctx} />}
       {current.id === "audit" && <AuditTab ctx={ctx} />}
-      {current.id === "platform" && <PlatformTab ctx={ctx} tenants={tenants.data ?? []} reloadTenants={tenants.reload} />}
+      {current.id === "platform" && <PlatformTab ctx={ctx} tenants={tenantsData.data} reloadTenants={tenantsData.reload} />}
     </>
   );
 }
@@ -233,6 +251,7 @@ function FieldTab({ ctx }: { ctx: Ctx }) {
 
   return (
     <>
+      <EdgeHealthTable ctx={ctx} />
       {tel.data?.mqtt.enabled && (
         <section>
           <h2>Kutu telemetrisi (MQTT)</h2>

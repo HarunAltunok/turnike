@@ -407,6 +407,11 @@ public sealed class AccessController
         return response;
     }
 
+    // Sensörlü hatta son doğrulanmış geçişten beri süresi dolan izinler (yalnız bellekte; sağlık sinyali için).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _expiredStreak = new(StringComparer.Ordinal);
+
+    public int ExpiredWithoutPassage(string laneId) => _expiredStreak.GetValueOrDefault(laneId);
+
     private sealed record Undoable(Lane Lane, string RequestId, Ticket? Ticket, TicketState Before, TicketState? After, GrantRow? Grant,
         ScanResponse Response, DateTimeOffset At);
 
@@ -651,6 +656,7 @@ public sealed class AccessController
             {
                 _states[grant.TicketId] = next;
                 _openGrants.Remove(grant.GrantId);
+                _expiredStreak[laneId] = 0;
             }
 
             return new PassageResponse(result.ToString(), grant.TicketId, false);
@@ -776,6 +782,10 @@ public sealed class AccessController
         {
             _openGrants[g.GrantId] = g with { Status = GrantStatus.Expired };
             _states[g.TicketId] = s;
+            if (!onRestart)
+            {
+                _expiredStreak.AddOrUpdate(g.LaneId, 1, (_, n) => n + 1);
+            }
         }
 
         return changes.Count;
@@ -1443,6 +1453,8 @@ public sealed record EdgeStatus(
     public Devices.DeviceBrokerStatus? DeviceBroker { get; init; }
 
     public CloudLiveStatus? CloudLive { get; init; }
+
+    public HeartbeatStatus? Heartbeat { get; init; }
 }
 
 public sealed record FenceInfo(string HolderEdgeId, int HolderEpoch, DateTimeOffset At, string Source);

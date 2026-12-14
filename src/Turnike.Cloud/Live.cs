@@ -78,6 +78,7 @@ public static class LiveKinds
     public const string Tickets = "tickets";
     public const string Reviews = "reviews";
     public const string Authority = "authority";
+    public const string Alarms = "alarms";
 }
 
 /// <summary>

@@ -14,6 +14,7 @@ public static class Migrations
         "exhibitions", "tickets", "list_versions", "imports", "events", "event_conflicts", "edge_streams",
         "decisions", "ticket_state_view", "audit_log", "exhibition_authority", "authority_log", "review_items",
         "integration_requests", "accept_counters", "edge_list_status", "webhook_endpoints", "webhook_deliveries",
+        "edge_health", "alarms",
     ];
 
     private static readonly (int Version, string Name, string Sql)[] All =
@@ -317,6 +318,36 @@ public static class Migrations
             CREATE TABLE webhook_due(
                 tenant_id text PRIMARY KEY REFERENCES tenants(tenant_id),
                 next_at timestamptz NOT NULL);
+            """),
+        (4, "monitoring-alarms", """
+            -- Kutunun son sağlık sinyali (Master 14.2). Her kutu için tek satır; geçmiş tutulmaz.
+            CREATE TABLE edge_health(
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                edge_id text PRIMARY KEY,
+                exhibition_id text NOT NULL,
+                received_at timestamptz NOT NULL,
+                edge_time timestamptz NOT NULL,
+                payload jsonb NOT NULL);
+            -- Alarm: ilk görülme, etkilenen alan, sorumlu, alınan aksiyon ve kapanış (Master 14.2).
+            CREATE TABLE alarms(
+                alarm_id bigserial PRIMARY KEY,
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                exhibition_id text,
+                edge_id text,
+                lane_id text,
+                kind text NOT NULL,
+                severity text NOT NULL,
+                message text NOT NULL,
+                details jsonb,
+                first_seen timestamptz NOT NULL,
+                last_seen timestamptz NOT NULL,
+                cleared_at timestamptz,
+                acknowledged_at timestamptz,
+                acknowledged_by text,
+                note text);
+            CREATE UNIQUE INDEX ux_alarms_open ON alarms(tenant_id, kind, COALESCE(exhibition_id,''), COALESCE(edge_id,''), COALESCE(lane_id,''))
+                WHERE cleared_at IS NULL;
+            CREATE INDEX ix_alarms_tenant_time ON alarms(tenant_id, first_seen DESC);
             """),
     ];
 

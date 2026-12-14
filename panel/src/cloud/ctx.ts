@@ -2,7 +2,7 @@ import type { Api } from "../api";
 import type { Me } from "../types";
 
 /** Değişiklik sayaçları: canlı bildirim geldikçe ilgili ekran veriyi yeniden çeker. */
-export type Revisions = { events: number; list: number; tickets: number; reviews: number; authority: number };
+export type Revisions = { events: number; list: number; tickets: number; reviews: number; authority: number; alarms: number };
 
 export type Ctx = {
   api: Api;
