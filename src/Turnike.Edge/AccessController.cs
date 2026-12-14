@@ -1,0 +1,1193 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Extensions.Options;
+using Turnike.Core;
+
+namespace Turnike.Edge;
+
+public sealed record ScanRequest(string? RequestId, string? Code);
+
+public sealed record ScanResponse(
+    bool Open,
+    Outcome Outcome,
+    Reason Reason,
+    IReadOnlyList<Reason> Warnings,
+    string? GrantId,
+    DateTimeOffset? GrantExpiresAt,
+    bool AwaitsSensor,
+    string AttemptId,
+    bool Replayed,
+    string Message,
+    long ListVersion);
+
+public sealed record PassageRequest(string? SensorEventId, string? GrantId);
+
+public sealed record PassageResponse(string Result, string? TicketId, bool Replayed);
+
+public sealed record KioskTicketRequest(string? RequestId, List<string>? ValidDays, List<string>? GateGroups);
+
+public sealed record KioskTicketResponse(string TicketId, string Code, bool Replayed);
+
+public enum ActivationStatus
+{
+    Activated,
+    AlreadyActive,
+    Rejected,
+}
+
+public sealed record ActivationResult(
+    ActivationStatus Status,
+    long Version,
+    int Added,
+    int Updated,
+    int Unchanged,
+    int MissingKept,
+    string? Error);
+
+public sealed record RecentDecision(DateTimeOffset At, string LaneId, Outcome Outcome, Reason Reason, IReadOnlyList<Reason> Warnings, string? TicketRef);
+
+/// <summary>Kapıya iletilecek hata (HTTP durum kodu ile).</summary>
+public sealed class EdgeRequestException(int statusCode, string error) : Exception(error)
+{
+    public int StatusCode { get; } = statusCode;
+}
+
+/// <summary>
+/// Edge'in tek yetkili karar noktası. Bütün durum değişiklikleri tek kilit altında sıralanır:
+/// bellekte bul → çekirdek karar verir → rezervasyon + karar + gönderim kaydı tek SQLite işleminde kalıcılaşır →
+/// ancak sonra bellek güncellenir ve kapıya izin döner (Master 9.1).
+/// </summary>
+public sealed class AccessController
+{
+    private const int MaxCodeLength = 4096;
+    private const int MaxIdLength = 128;
+    private const int RecentLimit = 50;
+
+    private readonly EdgeOptions _options;
+    private readonly EdgeStore _store;
+    private readonly TimeProvider _time;
+    private readonly ILogger<AccessController> _log;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Dictionary<string, Lane> _lanes;
+    private readonly Dictionary<string, LaneOptions> _laneOptions;
+
+    private Dictionary<string, Ticket> _byCode = new(StringComparer.Ordinal);
+    private Dictionary<string, Ticket> _byId = new(StringComparer.Ordinal);
+    private Dictionary<string, TicketState> _states = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GrantRow> _openGrants = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Outcome, string Reason), int> _decisionCounts = [];
+    private readonly Dictionary<string, int> _anonymousPassages = new(StringComparer.Ordinal);
+    private readonly Queue<RecentDecision> _recent = new();
+
+    private ExhibitionPolicy? _policy;
+    private PolicyDto? _policyDto;
+    private long _listVersion;
+    private string? _listDigest;
+    private volatile bool _storageHealthy = true;
+    private volatile bool _clockTrusted = true;
+    private string? _startupError;
+    private bool _initialized;
+
+    public AccessController(IOptions<EdgeOptions> options, EdgeStore store, TimeProvider time, ILogger<AccessController> log)
+    {
+        _options = options.Value;
+        _store = store;
+        _time = time;
+        _log = log;
+        _laneOptions = _options.Lanes.ToDictionary(l => l.LaneId, StringComparer.Ordinal);
+        _lanes = _options.Lanes.ToDictionary(l => l.LaneId, l => l.ToLane(), StringComparer.Ordinal);
+        Metrics = new LatencyRecorder();
+    }
+
+    public LatencyRecorder Metrics { get; }
+
+    public bool Ready => _initialized && _policy is not null && _storageHealthy && _startupError is null;
+
+    public bool ClockTrusted => _clockTrusted;
+
+    public bool StorageHealthy => _storageHealthy;
+
+    public long ListVersion => _listVersion;
+
+    // ---------------------------------------------------------------- Başlangıç
+
+    /// <summary>
+    /// SQLite'tan liste, durumlar, açık izinler ve sayaçlar yüklenir. Kontroller bitene kadar giriş hazır sayılmaz
+    /// (MIMARI-v0.1 §5). Yeniden başlamada bekleyen izinler belirsize çekilir: eski monoton değerle karar alınmaz
+    /// (Master 8.4).
+    /// </summary>
+    public void Initialize()
+    {
+        _gate.Wait();
+        try
+        {
+            var check = _store.QuickCheck();
+            if (!string.Equals(check, "ok", StringComparison.OrdinalIgnoreCase))
+            {
+                _startupError = $"SQLite quick_check: {check}";
+                _log.LogCritical("Veritabanı bütünlük kontrolü başarısız: {Check}", check);
+                return;
+            }
+
+            var loaded = _store.Load();
+            if (loaded.ExhibitionId is null)
+            {
+                _store.BindExhibition(_options.ExhibitionId);
+            }
+            else if (loaded.ExhibitionId != _options.ExhibitionId)
+            {
+                _startupError = $"Veritabanı '{loaded.ExhibitionId}' etkinliğine ait, yapılandırma '{_options.ExhibitionId}'.";
+                _log.LogCritical("{Error}", _startupError);
+                return;
+            }
+
+            foreach (var t in loaded.Tickets)
+            {
+                _byId[t.TicketId] = t;
+                _byCode[t.Code] = t;
+            }
+
+            _states = loaded.States;
+            foreach (var g in loaded.OpenGrants.Values)
+            {
+                _openGrants[g.GrantId] = g;
+            }
+
+            foreach (var kv in loaded.DecisionCounts)
+            {
+                _decisionCounts[kv.Key] = kv.Value;
+            }
+
+            foreach (var kv in loaded.AnonymousPassages)
+            {
+                _anonymousPassages[kv.Key] = kv.Value;
+            }
+
+            _listVersion = loaded.ListVersion;
+            _listDigest = loaded.ListDigest;
+            if (loaded.Policy is not null)
+            {
+                _policyDto = loaded.Policy;
+                _policy = loaded.Policy.ToPolicy(_options.ExhibitionId);
+            }
+
+            var now = _time.GetUtcNow();
+            if (loaded.LastTrustedTime is { } last && now < last - TimeSpan.FromSeconds(_options.ClockBackwardToleranceSeconds))
+            {
+                _clockTrusted = false;
+                _log.LogError("Sistem saati son güvenilir zamandan geride: {Now} < {Last}. Girişler görevliye yönlendirilecek.", now, last);
+            }
+
+            _initialized = true;
+            ExpireOpenGrants(now, onRestart: true);
+            _log.LogInformation("Edge hazır: liste {Version}, {Tickets} bilet, {States} durum, {Grants} açık izin",
+                _listVersion, _byId.Count, _states.Count, _openGrants.Count);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // ---------------------------------------------------------------- Okutma
+
+    public async Task<ScanResponse> ScanAsync(string laneId, ScanRequest request, long arrivalTimestamp, CancellationToken ct = default)
+    {
+        if (!_lanes.TryGetValue(laneId, out var lane))
+        {
+            throw new EdgeRequestException(404, $"Bilinmeyen hat '{laneId}'.");
+        }
+
+        var laneOpt = _laneOptions[laneId];
+        if (string.IsNullOrEmpty(request.RequestId) || request.RequestId.Length > MaxIdLength)
+        {
+            throw new EdgeRequestException(400, "requestId zorunlu ve en fazla 128 karakter.");
+        }
+
+        if (request.Code is null || request.Code.Length == 0 || request.Code.Length > MaxCodeLength)
+        {
+            throw new EdgeRequestException(400, "code zorunlu ve en fazla 4096 karakter.");
+        }
+
+        var codeHash = CodeHash.Of(request.Code);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var response = ScanLocked(lane, laneOpt, request.RequestId, request.Code, codeHash, arrivalTimestamp);
+            Metrics.Record(_time.GetElapsedTime(arrivalTimestamp));
+            return response;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private ScanResponse ScanLocked(Lane lane, LaneOptions laneOpt, string requestId, string code, string codeHash, long arrivalTs)
+    {
+        var now = _time.GetUtcNow();
+
+        // Aynı cihaz isteğinin tekrarı yeni hak doğurmaz (Master 8.2, T04/T05).
+        var existing = SafeFindAttempt(lane.LaneId, requestId);
+        if (existing is not null)
+        {
+            if (existing.CodeHash != codeHash)
+            {
+                throw new EdgeRequestException(409, "Aynı requestId farklı içerikle geldi (Master 10.3).");
+            }
+
+            var stored = Json.Deserialize<ScanResponse>(existing.ResponseJson);
+            var stillValid = stored.GrantId is not null && stored.GrantExpiresAt > now
+                && _openGrants.TryGetValue(stored.GrantId, out var g) && g.Status == GrantStatus.Pending;
+            var reopen = stored.Open && laneOpt.ReplayOpensGate && (stillValid || (!stored.AwaitsSensor && stored.GrantExpiresAt > now));
+            return stored with { Open = reopen, Replayed = true };
+        }
+
+        var ticket = _byCode.GetValueOrDefault(code);
+        var before = ticket is null ? TicketState.Initial : _states.GetValueOrDefault(ticket.TicketId, TicketState.Initial);
+        var policy = _policy ?? FallbackPolicy();
+        var grantId = NewId();
+        var attemptId = NewId();
+        var decision = DecisionEngine.Evaluate(new ScanInput(ticket, lane, policy, before, now, grantId, Ready, _clockTrusted));
+
+        // Süre bütçesi: kalıcı yazmadan önce aşılmışsa izin üretme.
+        var deadline = TimeSpan.FromMilliseconds(laneOpt.DeadlineMs);
+        if (decision.OpensGate && _time.GetElapsedTime(arrivalTs) > deadline)
+        {
+            decision = new Decision(Outcome.Deny, Reason.DeadlineExceeded, decision.Warnings,
+                decision.NewState is { } ns && ns.Presence == Presence.Uncertain && before.Presence != Presence.Uncertain ? ns : null, null);
+        }
+
+        // Bekleyen iznin süresi bu okutmada doldu mu? Çekirdek durum önerdiyse bu öneri süresi dolmuş durumdan türemiştir.
+        var expired = decision.NewState is not null && before.Pending is not null
+            && before.Presence is Presence.EntryPending or Presence.ExitPending
+            && DecisionEngine.Expire(before, now).Presence == Presence.Uncertain;
+        var supersededGrant = decision.Grant is not null && before.Pending is not null ? before.Pending.GrantId : null;
+
+        var response = new ScanResponse(
+            decision.OpensGate, decision.Outcome, decision.Reason, decision.Warnings,
+            decision.Grant?.GrantId, decision.Grant?.ExpiresAt, decision.Grant?.AwaitsSensor ?? false,
+            attemptId, false, Display(decision), _listVersion);
+
+        var newGrant = decision.Grant is { } gp && ticket is not null
+            ? new GrantRow(gp.GrantId, ticket.TicketId, lane.LaneId, lane.Direction, gp.ExpiresAt, gp.AwaitsSensor,
+                gp.AwaitsSensor ? GrantStatus.Pending : GrantStatus.Delivered, now)
+            : null;
+
+        var stateChanged = ticket is not null && decision.NewState is not null && decision.NewState != before;
+        try
+        {
+            _store.Write(b =>
+            {
+                b.Attempt(new AttemptRow(lane.LaneId, requestId, attemptId, codeHash, decision.Outcome.ToString(),
+                    decision.Reason.ToString(), Json.Serialize(response), now));
+                if (stateChanged)
+                {
+                    b.State(ticket!.TicketId, decision.NewState!);
+                }
+
+                if (expired)
+                {
+                    b.GrantStatus(before.Pending!.GrantId, GrantStatus.Expired);
+                    b.Outbox(Event(EventTypes.GrantExpired, now, new { grantId = before.Pending.GrantId, ticketId = ticket!.TicketId }));
+                }
+
+                if (supersededGrant is not null)
+                {
+                    b.GrantStatus(supersededGrant, GrantStatus.Superseded);
+                }
+
+                if (newGrant is not null)
+                {
+                    b.Grant(newGrant);
+                }
+
+                b.Outbox(DecisionEvent(now, attemptId, requestId, lane, ticket, codeHash, decision));
+                b.Meta("last_trusted_ms", now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
+            });
+        }
+        catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return StorageFailed(e, lane, decision, attemptId);
+        }
+
+        // Kalıcı işlem başarılı: belleği güncelle.
+        if (stateChanged)
+        {
+            _states[ticket!.TicketId] = decision.NewState!;
+        }
+
+        if (expired && _openGrants.TryGetValue(before.Pending!.GrantId, out var eg))
+        {
+            _openGrants[eg.GrantId] = eg with { Status = GrantStatus.Expired };
+        }
+
+        if (supersededGrant is not null)
+        {
+            _openGrants.Remove(supersededGrant);
+        }
+
+        if (newGrant is { AwaitsSensor: true })
+        {
+            _openGrants[newGrant.GrantId] = newGrant;
+        }
+
+        Count(decision.Outcome, decision.Reason);
+        Remember(now, lane.LaneId, decision, ticket);
+
+        // Kalıcı yazma sırasında süre dolduysa açma gönderilmez; teslim edilmediği ayrı kayda bağlanır (Master 9.1 adım 8).
+        if (decision.OpensGate && _time.GetElapsedTime(arrivalTs) > deadline)
+        {
+            return UndoAfterDeadline(lane, requestId, ticket, before, decision, newGrant, response, now);
+        }
+
+        return response;
+    }
+
+    private ScanResponse UndoAfterDeadline(Lane lane, string requestId, Ticket? ticket, TicketState before, Decision decision,
+        GrantRow? grant, ScanResponse original, DateTimeOffset now)
+    {
+        var late = original with { Open = false, Outcome = Outcome.Deny, Reason = Reason.DeadlineExceeded, Message = "Süre doldu, tekrar okutun" };
+        var anchor = DecisionEngine.Expire(before, now);
+        TicketState? undone = ticket is not null && decision.NewState is not null
+            ? DecisionEngine.UndoUndeliveredGrant(anchor, decision.NewState)
+            : null;
+        try
+        {
+            _store.Write(b =>
+            {
+                b.UpdateAttempt(lane.LaneId, requestId, Outcome.Deny.ToString(), Reason.DeadlineExceeded.ToString(), Json.Serialize(late));
+                if (grant is not null)
+                {
+                    b.GrantStatus(grant.GrantId, GrantStatus.Undelivered);
+                    b.Outbox(Event(EventTypes.GrantCancelled, now, new { grantId = grant.GrantId, ticketId = grant.TicketId, cause = "deadline_exceeded" }));
+                }
+
+                if (undone is not null)
+                {
+                    b.State(ticket!.TicketId, undone);
+                }
+            });
+        }
+        catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            // İzin kalıcı ama teslim edilmedi. Durum tahmini olarak kalır; kapı açılmaz. Görevli incelemesi gerekir.
+            MarkStorageFailed(e);
+            return late;
+        }
+
+        if (grant is not null)
+        {
+            _openGrants.Remove(grant.GrantId);
+        }
+
+        if (undone is not null)
+        {
+            _states[ticket!.TicketId] = undone;
+        }
+
+        Uncount(Outcome.Allow, Reason.Allowed);
+        Count(Outcome.Deny, Reason.DeadlineExceeded);
+        return late;
+    }
+
+    private ScanResponse StorageFailed(Exception e, Lane lane, Decision decision, string attemptId)
+    {
+        MarkStorageFailed(e);
+
+        // Kalıcılaşmayan giriş izni yok (Master 15.1). Çıkış yine de engellenmez.
+        if (lane.Direction == Direction.Exit)
+        {
+            var warnings = decision.Warnings.Append(Reason.StorageFailure).ToList();
+            return new ScanResponse(true, Outcome.Allow, Reason.Allowed, warnings, null, null, false, attemptId, false,
+                "Çıkış serbest", _listVersion);
+        }
+
+        return new ScanResponse(false, Outcome.Deny, Reason.StorageFailure, [], null, null, false, attemptId, false,
+            "Sistem sorunu, görevliye başvurun", _listVersion);
+    }
+
+    // ---------------------------------------------------------------- Fiziksel geçiş
+
+    public async Task<PassageResponse> PassageAsync(string laneId, PassageRequest request, CancellationToken ct = default)
+    {
+        if (!_lanes.TryGetValue(laneId, out var lane))
+        {
+            throw new EdgeRequestException(404, $"Bilinmeyen hat '{laneId}'.");
+        }
+
+        if (string.IsNullOrEmpty(request.SensorEventId) || request.SensorEventId.Length > MaxIdLength)
+        {
+            throw new EdgeRequestException(400, "sensorEventId zorunlu ve en fazla 128 karakter.");
+        }
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var now = _time.GetUtcNow();
+            var previous = _store.FindSensorEvent(laneId, request.SensorEventId);
+            if (previous is not null)
+            {
+                return new PassageResponse(previous, null, Replayed: true);
+            }
+
+            if (request.GrantId is null)
+            {
+                // Kimliksiz geçiş: bilet durumu değişmez, yalnız anonim akış sayılır (Master 9.2).
+                PersistOrThrow(b =>
+                {
+                    b.SensorEvent(laneId, request.SensorEventId, null, "Anonymous", now);
+                    b.Outbox(Event(EventTypes.Passage, now, new { laneId, direction = lane.Direction, sensorEventId = request.SensorEventId, result = "Anonymous" }));
+                });
+                _anonymousPassages[laneId] = _anonymousPassages.GetValueOrDefault(laneId) + 1;
+                return new PassageResponse("Anonymous", null, false);
+            }
+
+            var grant = _openGrants.GetValueOrDefault(request.GrantId) ?? _store.FindGrant(request.GrantId);
+            if (grant is null || grant.LaneId != laneId)
+            {
+                // Eşleşmeyen dönüş en yakın okutmaya zorla bağlanmaz (Master 9.2).
+                PersistOrThrow(b =>
+                {
+                    b.SensorEvent(laneId, request.SensorEventId, request.GrantId, nameof(PassageResult.Unmatched), now);
+                    b.Outbox(Event(EventTypes.Passage, now, new
+                    {
+                        laneId,
+                        direction = lane.Direction,
+                        sensorEventId = request.SensorEventId,
+                        grantId = request.GrantId,
+                        result = nameof(PassageResult.Unmatched),
+                    }));
+                });
+                return new PassageResponse(nameof(PassageResult.Unmatched), null, false);
+            }
+
+            var state = _states.GetValueOrDefault(grant.TicketId, TicketState.Initial);
+            var (result, next) = DecisionEngine.ApplyPassage(state, grant.GrantId, grant.Direction, grant.Status == GrantStatus.Passed);
+            PersistOrThrow(b =>
+            {
+                b.SensorEvent(laneId, request.SensorEventId, grant.GrantId, result.ToString(), now);
+                if (result != PassageResult.Duplicate)
+                {
+                    b.State(grant.TicketId, next);
+                    b.GrantStatus(grant.GrantId, GrantStatus.Passed);
+                }
+
+                b.Outbox(Event(EventTypes.Passage, now, new
+                {
+                    laneId,
+                    direction = grant.Direction,
+                    sensorEventId = request.SensorEventId,
+                    grantId = grant.GrantId,
+                    ticketId = grant.TicketId,
+                    result = result.ToString(),
+                    presence = next.Presence,
+                    evidence = next.Evidence,
+                    revision = next.Revision,
+                }));
+            });
+
+            if (result != PassageResult.Duplicate)
+            {
+                _states[grant.TicketId] = next;
+                _openGrants.Remove(grant.GrantId);
+            }
+
+            return new PassageResponse(result.ToString(), grant.TicketId, false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Cihaz iznin uygulanmadığını teyit etti. Bekleyen veya süresi dolmuş izin geri alınır, önceki durum döner.
+    /// Sensörsüz hatlarda teslim edilmiş izin bu yolla geri alınamaz; görevli düzeltmesi gerekir.
+    /// </summary>
+    public async Task<string> GrantNotAppliedAsync(string laneId, string grantId, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var now = _time.GetUtcNow();
+            var grant = _openGrants.GetValueOrDefault(grantId) ?? _store.FindGrant(grantId);
+            if (grant is null || grant.LaneId != laneId)
+            {
+                throw new EdgeRequestException(404, "İzin bu hatta bulunamadı.");
+            }
+
+            switch (grant.Status)
+            {
+                case GrantStatus.Cancelled:
+                    return GrantStatus.Cancelled;
+                case GrantStatus.Pending or GrantStatus.Expired:
+                    break;
+                default:
+                    throw new EdgeRequestException(409, $"İzin durumu '{grant.Status}', geri alınamaz.");
+            }
+
+            var state = _states.GetValueOrDefault(grant.TicketId, TicketState.Initial);
+            var next = DecisionEngine.CancelGrant(state, grantId);
+            PersistOrThrow(b =>
+            {
+                b.GrantStatus(grantId, GrantStatus.Cancelled);
+                if (next != state)
+                {
+                    b.State(grant.TicketId, next);
+                }
+
+                b.Outbox(Event(EventTypes.GrantCancelled, now, new { grantId, ticketId = grant.TicketId, cause = "not_applied" }));
+            });
+            _states[grant.TicketId] = next;
+            _openGrants.Remove(grantId);
+            return GrantStatus.Cancelled;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // ---------------------------------------------------------------- Süre dolumu ve sağlık
+
+    /// <summary>Süresi dolan bekleyen izinleri belirsiz duruma taşır ve kalıcılaştırır.</summary>
+    public async Task<int> SweepAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!_storageHealthy)
+            {
+                TryRecoverStorage();
+            }
+
+            return _initialized && _storageHealthy ? ExpireOpenGrants(_time.GetUtcNow(), onRestart: false) : 0;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private int ExpireOpenGrants(DateTimeOffset now, bool onRestart)
+    {
+        var due = _openGrants.Values
+            .Where(g => g.Status == GrantStatus.Pending && (onRestart || g.ExpiresAt <= now))
+            .ToList();
+        if (due.Count == 0)
+        {
+            return 0;
+        }
+
+        var changes = new List<(GrantRow Grant, TicketState State)>();
+        foreach (var g in due)
+        {
+            var state = _states.GetValueOrDefault(g.TicketId, TicketState.Initial);
+            var next = state.Pending?.GrantId != g.GrantId
+                ? state
+                : DecisionEngine.Expire(state, onRestart ? DateTimeOffset.MaxValue : now);
+            changes.Add((g, next));
+        }
+
+        try
+        {
+            _store.Write(b =>
+            {
+                foreach (var (g, s) in changes)
+                {
+                    b.GrantStatus(g.GrantId, GrantStatus.Expired);
+                    if (!ReferenceEquals(s, _states.GetValueOrDefault(g.TicketId)))
+                    {
+                        b.State(g.TicketId, s);
+                    }
+
+                    b.Outbox(Event(EventTypes.GrantExpired, now, new { grantId = g.GrantId, ticketId = g.TicketId, onRestart }));
+                }
+            });
+        }
+        catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            MarkStorageFailed(e);
+            return 0;
+        }
+
+        foreach (var (g, s) in changes)
+        {
+            _openGrants[g.GrantId] = g with { Status = GrantStatus.Expired };
+            _states[g.TicketId] = s;
+        }
+
+        return changes.Count;
+    }
+
+    private void TryRecoverStorage()
+    {
+        try
+        {
+            _store.Write(b => b.Meta("storage_probe_ms", _time.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
+            _storageHealthy = true;
+            _log.LogWarning("Depolama yeniden yazılabilir, Edge tekrar hazır.");
+        }
+        catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            // Hâlâ yazılamıyor; hazır değil.
+        }
+    }
+
+    public async Task ConfirmClockAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var now = _time.GetUtcNow();
+            PersistOrThrow(b => b.Meta("last_trusted_ms", now.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture)));
+            _clockTrusted = true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // ---------------------------------------------------------------- Kiosk
+
+    /// <summary>
+    /// İnternetsiz yerel bilet üretimi (Master 13.2). Aynı istek kimliği aynı bileti döndürür; farklı içerik çakışmadır.
+    /// Bilet, istek sonucu ve gönderim kaydı aynı işlemde kalıcılaşır; ancak sonra QR döner.
+    /// </summary>
+    public async Task<KioskTicketResponse> IssueKioskTicketAsync(KioskTicketRequest request, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(request.RequestId) || request.RequestId.Length > MaxIdLength)
+        {
+            throw new EdgeRequestException(400, "requestId zorunlu ve en fazla 128 karakter.");
+        }
+
+        var days = new SortedSet<DateOnly>();
+        foreach (var d in request.ValidDays ?? [])
+        {
+            if (!DateOnly.TryParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            {
+                throw new EdgeRequestException(400, $"Geçersiz gün '{d}'.");
+            }
+
+            days.Add(day);
+        }
+
+        var groups = new SortedSet<string>(request.GateGroups ?? [], StringComparer.Ordinal);
+        var payloadHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+            string.Join(",", days.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))) + "|" + string.Join("\u001f", groups))));
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var existing = _store.FindKioskRequest(request.RequestId);
+            if (existing is { } ex)
+            {
+                if (ex.PayloadHash != payloadHash)
+                {
+                    throw new EdgeRequestException(409, "Aynı kayıt isteği farklı içerikle geldi.");
+                }
+
+                var t = _byId[ex.TicketId];
+                return new KioskTicketResponse(t.TicketId, t.Code, Replayed: true);
+            }
+
+            if (!Ready)
+            {
+                throw new EdgeRequestException(503, "Edge hazır değil; bağlı görevli masasına yönlendirin.");
+            }
+
+            if (_policy!.Days.Count > 0 && days.Any(d => !_policy.Days.Contains(d)))
+            {
+                throw new EdgeRequestException(400, "Gün etkinlik günleri dışında.");
+            }
+
+            string code;
+            do
+            {
+                code = NewKioskCode();
+            }
+            while (_byCode.ContainsKey(code));
+
+            var now = _time.GetUtcNow();
+            var ticket = new Ticket(Guid.NewGuid().ToString(), code, TicketStatus.Active, days, groups, TicketSource.Kiosk);
+            PersistOrThrow(b =>
+            {
+                b.Ticket(ticket, _listVersion);
+                b.KioskRequest(request.RequestId, payloadHash, ticket.TicketId, now);
+                b.Outbox(Event(EventTypes.TicketIssued, now, new { kioskRequestId = request.RequestId, ticket = TicketDto.From(ticket) }));
+            });
+            _byId[ticket.TicketId] = ticket;
+            _byCode[ticket.Code] = ticket;
+            return new KioskTicketResponse(ticket.TicketId, ticket.Code, false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // ---------------------------------------------------------------- Liste etkinleştirme
+
+    /// <summary>
+    /// Tam liste etkinleştirme (Master 11.2). Bütünlük doğrulanmadan çalışan liste değişmez. Yerel kiosk biletleri,
+    /// iptaller ve içeride durumları korunur. Listede görünmeyen bilet kendiliğinden iptal edilmez (Master 13.1 adım 5).
+    /// </summary>
+    public async Task<ActivationResult> ActivateAsync(ListSnapshotDto snapshot, CancellationToken ct = default)
+    {
+        var (validated, error) = Validate(snapshot);
+        if (error is not null)
+        {
+            _log.LogError("Liste {Version} reddedildi: {Error}", snapshot.Version, error);
+            return new ActivationResult(ActivationStatus.Rejected, snapshot.Version, 0, 0, 0, 0, error);
+        }
+
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_startupError is not null)
+            {
+                return new ActivationResult(ActivationStatus.Rejected, snapshot.Version, 0, 0, 0, 0, _startupError);
+            }
+
+            if (snapshot.Version < _listVersion)
+            {
+                return new ActivationResult(ActivationStatus.Rejected, snapshot.Version, 0, 0, 0, 0,
+                    $"Eski sürüm ({snapshot.Version} < etkin {_listVersion}).");
+            }
+
+            if (snapshot.Version == _listVersion)
+            {
+                return snapshot.Digest == _listDigest
+                    ? new ActivationResult(ActivationStatus.AlreadyActive, snapshot.Version, 0, 0, 0, 0, null)
+                    : new ActivationResult(ActivationStatus.Rejected, snapshot.Version, 0, 0, 0, 0,
+                        "Aynı sürüm farklı içerik özetiyle geldi; etkinleştirme durduruldu (Master 11.3).");
+            }
+
+            var nextById = new Dictionary<string, Ticket>(_byId, StringComparer.Ordinal);
+            var changed = new List<Ticket>();
+            int added = 0, updated = 0, unchanged = 0;
+            foreach (var t in validated)
+            {
+                if (nextById.TryGetValue(t.TicketId, out var current))
+                {
+                    if (SameTicket(current, t))
+                    {
+                        unchanged++;
+                        continue;
+                    }
+
+                    updated++;
+                }
+                else
+                {
+                    added++;
+                }
+
+                nextById[t.TicketId] = t;
+                changed.Add(t);
+            }
+
+            var snapshotIds = validated.Select(t => t.TicketId).ToHashSet(StringComparer.Ordinal);
+            var missingKept = _byId.Values.Count(t => t.Source == TicketSource.List && !snapshotIds.Contains(t.TicketId));
+
+            var nextByCode = new Dictionary<string, Ticket>(nextById.Count, StringComparer.Ordinal);
+            foreach (var t in nextById.Values)
+            {
+                if (!nextByCode.TryAdd(t.Code, t))
+                {
+                    return new ActivationResult(ActivationStatus.Rejected, snapshot.Version, 0, 0, 0, 0,
+                        $"Kod çakışması: iki farklı bilet aynı koda sahip ({CodeHash.Of(t.Code)}). Yerel bilet korunuyor.");
+                }
+            }
+
+            var now = _time.GetUtcNow();
+            var policyJson = Json.Serialize(snapshot.Policy);
+            PersistOrThrow(b =>
+            {
+                b.Tickets(changed, snapshot.Version);
+                b.Meta("list_version", snapshot.Version.ToString(CultureInfo.InvariantCulture));
+                b.Meta("list_digest", snapshot.Digest);
+                b.Meta("policy", policyJson);
+                b.Outbox(Event(EventTypes.ListActivated, now, new
+                {
+                    version = snapshot.Version,
+                    digest = snapshot.Digest,
+                    ticketCount = snapshot.Tickets.Count,
+                    added,
+                    updated,
+                    unchanged,
+                    missingKept,
+                }));
+            });
+
+            _byId = nextById;
+            _byCode = nextByCode;
+            _policyDto = snapshot.Policy;
+            _policy = snapshot.Policy.ToPolicy(_options.ExhibitionId);
+            _listVersion = snapshot.Version;
+            _listDigest = snapshot.Digest;
+            _log.LogInformation("Liste {Version} etkin: +{Added} ~{Updated} ={Unchanged}, listede olmayan {Missing} bilet korundu",
+                snapshot.Version, added, updated, unchanged, missingKept);
+            return new ActivationResult(ActivationStatus.Activated, snapshot.Version, added, updated, unchanged, missingKept, null);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private (List<Ticket> Tickets, string? Error) Validate(ListSnapshotDto s)
+    {
+        if (s.SchemaVersion != Schema.Version)
+        {
+            return ([], $"Desteklenmeyen şema sürümü {s.SchemaVersion}.");
+        }
+
+        if (s.ExhibitionId != _options.ExhibitionId || s.TenantId != _options.TenantId)
+        {
+            return ([], "Liste başka bir firma veya etkinliğe ait.");
+        }
+
+        var digest = ListDigest.Compute(s.ExhibitionId, s.Version, s.Policy, s.Tickets);
+        if (!string.Equals(digest, s.Digest, StringComparison.Ordinal))
+        {
+            return ([], "İçerik özeti tutmuyor; liste bozuk veya yarım.");
+        }
+
+        try
+        {
+            _ = s.Policy.ToPolicy(s.ExhibitionId);
+            var tickets = s.Tickets.Select(t => t.ToTicket()).ToList();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var codes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var t in tickets)
+            {
+                if (!ids.Add(t.TicketId))
+                {
+                    return ([], $"Listede tekrarlı bilet kimliği {t.TicketId}.");
+                }
+
+                if (t.Code.Length == 0 || !codes.Add(t.Code))
+                {
+                    return ([], $"Listede boş veya tekrarlı kod ({t.TicketId}).");
+                }
+            }
+
+            return (tickets, null);
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return ([], $"Liste alanı çözümlenemedi: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Bulutsuz (tek başına) kurulum için yerel CSV. Bilet kimliği dış referanstan türetilir, böylece aynı dosyanın
+    /// yeniden yüklenmesi yeni bilet yaratmaz ve içeride durumu korunur.
+    /// </summary>
+    public async Task<(ImportPreview Preview, ActivationResult? Activation)> ImportCsvAsync(string csv, bool activate, CancellationToken ct = default)
+    {
+        var preview = CsvTicketImport.Parse(csv);
+        if (!activate || !preview.CanActivate)
+        {
+            return (preview, null);
+        }
+
+        if (!string.IsNullOrEmpty(_options.Cloud.BaseUrl))
+        {
+            throw new EdgeRequestException(409, "Bu Edge listeyi buluttan alıyor; yerel CSV yalnız önizleme için.");
+        }
+
+        var policy = _policyDto ?? _options.StandalonePolicy.ToDto();
+        var tickets = preview.Rows.Select(r => new TicketDto(
+            "ext:" + r.ExternalRef, r.Code, r.Status.ToString(),
+            r.ValidDays.Order().Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList(),
+            r.GateGroups.Order(StringComparer.Ordinal).ToList(), nameof(TicketSource.List))).ToList();
+        var version = _listVersion + 1;
+        var snapshot = new ListSnapshotDto(Schema.Version, _options.TenantId, _options.ExhibitionId, version,
+            ListDigest.Compute(_options.ExhibitionId, version, policy, tickets), policy, tickets);
+        return (preview, await ActivateAsync(snapshot, ct).ConfigureAwait(false));
+    }
+
+    // ---------------------------------------------------------------- Durum
+
+    public EdgeStatus Status()
+    {
+        _gate.Wait();
+        try
+        {
+            int ve = 0, ee = 0, vx = 0, exits = 0, unique = 0, insideV = 0, insideE = 0, uncertain = 0, pending = 0;
+            foreach (var s in _states.Values)
+            {
+                ve += s.VerifiedEntries;
+                ee += s.EstimatedEntries;
+                vx += s.VerifiedExits;
+                exits += s.EstimatedExits;
+                if (s.HasEntered)
+                {
+                    unique++;
+                }
+
+                switch (s.Presence)
+                {
+                    case Presence.Inside when s.Evidence == Evidence.Verified:
+                        insideV++;
+                        break;
+                    case Presence.Inside:
+                        insideE++;
+                        break;
+                    case Presence.Uncertain:
+                        uncertain++;
+                        break;
+                    case Presence.EntryPending or Presence.ExitPending:
+                        pending++;
+                        break;
+                }
+            }
+
+            var outbox = _store.OutboxCounts();
+            return new EdgeStatus(
+                _options.EdgeId, _options.ExhibitionId, Ready, NotReadyReasons(), _clockTrusted, _storageHealthy,
+                _listVersion, _listDigest, _byId.Count, _byId.Values.Count(t => t.Source == TicketSource.Kiosk),
+                _policyDto,
+                new PassageCounts(ve, ee, vx, exits, unique, insideV, insideE, uncertain, pending,
+                    _anonymousPassages.Values.Sum()),
+                _decisionCounts.Select(kv => new DecisionCount(kv.Key.Outcome, kv.Key.Reason, kv.Value))
+                    .OrderBy(c => c.Outcome).ThenBy(c => c.Reason).ToList(),
+                new OutboxStatus(outbox.Pending, outbox.Acked, outbox.Conflict, outbox.MaxSeq),
+                Metrics.Snapshot(),
+                [.. _recent.Reverse()],
+                _options.Lanes.Select(l => new LaneStatus(l.LaneId, l.GateGroup, l.Direction, l.Sensor, l.DeadlineMs)).ToList(),
+                _time.GetUtcNow());
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public TicketState? StateOfCode(string code)
+    {
+        _gate.Wait();
+        try
+        {
+            return _byCode.TryGetValue(code, out var t) ? _states.GetValueOrDefault(t.TicketId, TicketState.Initial) : null;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private List<string> NotReadyReasons()
+    {
+        var reasons = new List<string>();
+        if (_startupError is not null)
+        {
+            reasons.Add(_startupError);
+        }
+
+        if (!_initialized)
+        {
+            reasons.Add("Başlatılmadı");
+        }
+
+        if (_policy is null)
+        {
+            reasons.Add("Etkin bilet listesi yok");
+        }
+
+        if (!_storageHealthy)
+        {
+            reasons.Add("Depolama yazılamıyor");
+        }
+
+        return reasons;
+    }
+
+    // ---------------------------------------------------------------- Yardımcılar
+
+    private void PersistOrThrow(Action<EdgeStore.WriteBatch> build)
+    {
+        try
+        {
+            _store.Write(build);
+        }
+        catch (Exception e) when (e is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            MarkStorageFailed(e);
+            throw new EdgeRequestException(503, "Kalıcı kayıt yapılamadı; işlem uygulanmadı.");
+        }
+    }
+
+    private AttemptRow? SafeFindAttempt(string laneId, string requestId)
+    {
+        try
+        {
+            return _store.FindAttempt(laneId, requestId);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException e)
+        {
+            MarkStorageFailed(e);
+            return null;
+        }
+    }
+
+    private void MarkStorageFailed(Exception e)
+    {
+        if (_storageHealthy)
+        {
+            _log.LogCritical(e, "Kalıcı yazma başarısız. Yeni giriş izni verilmeyecek, çıkışlar serbest.");
+        }
+
+        _storageHealthy = false;
+    }
+
+    private OutboxEvent Event(string type, DateTimeOffset at, object payload) =>
+        new(Guid.NewGuid().ToString(), type, at, Json.Serialize(payload));
+
+    private OutboxEvent DecisionEvent(DateTimeOffset now, string attemptId, string requestId, Lane lane, Ticket? ticket,
+        string codeHash, Decision d) => Event(EventTypes.Decision, now, new
+        {
+            attemptId,
+            requestId,
+            laneId = lane.LaneId,
+            direction = lane.Direction,
+            ticketId = ticket?.TicketId,
+            codeHash = ticket is null ? codeHash : null,
+            outcome = d.Outcome,
+            reason = d.Reason,
+            warnings = d.Warnings,
+            grantId = d.Grant?.GrantId,
+            awaitsSensor = d.Grant?.AwaitsSensor ?? false,
+            listVersion = _listVersion,
+            presence = d.NewState?.Presence,
+            evidence = d.NewState?.Evidence,
+            revision = d.NewState?.Revision,
+        });
+
+    private void Count(Outcome o, Reason r)
+    {
+        var key = (o.ToString(), r.ToString());
+        _decisionCounts[key] = _decisionCounts.GetValueOrDefault(key) + 1;
+    }
+
+    private void Uncount(Outcome o, Reason r)
+    {
+        var key = (o.ToString(), r.ToString());
+        if (_decisionCounts.TryGetValue(key, out var c))
+        {
+            if (c <= 1)
+            {
+                _decisionCounts.Remove(key);
+            }
+            else
+            {
+                _decisionCounts[key] = c - 1;
+            }
+        }
+    }
+
+    private void Remember(DateTimeOffset at, string laneId, Decision d, Ticket? t)
+    {
+        _recent.Enqueue(new RecentDecision(at, laneId, d.Outcome, d.Reason, d.Warnings, t is null ? null : Mask(t.TicketId)));
+        while (_recent.Count > RecentLimit)
+        {
+            _recent.Dequeue();
+        }
+    }
+
+    private static string Mask(string id) => id.Length <= 6 ? id : "…" + id[^6..];
+
+    private ExhibitionPolicy FallbackPolicy() => _options.StandalonePolicy.ToDto().ToPolicy(_options.ExhibitionId);
+
+    private static bool SameTicket(Ticket a, Ticket b) =>
+        a.Code == b.Code && a.Status == b.Status && a.Source == b.Source
+        && a.ValidDays.SetEquals(b.ValidDays) && a.GateGroups.SetEquals(b.GateGroups);
+
+    private static string NewId() => Guid.NewGuid().ToString("N");
+
+    /// <summary>Tahmin edilemeyen kiosk kodu: "K" + 80 bit rastgele Crockford base32 (karışan harfler yok).</summary>
+    private static string NewKioskCode()
+    {
+        const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        Span<byte> bytes = stackalloc byte[10];
+        RandomNumberGenerator.Fill(bytes);
+        var sb = new StringBuilder("K", 17);
+        ulong buffer = 0;
+        var bits = 0;
+        foreach (var b in bytes)
+        {
+            buffer = (buffer << 8) | b;
+            bits += 8;
+            while (bits >= 5)
+            {
+                sb.Append(alphabet[(int)((buffer >> (bits - 5)) & 31)]);
+                bits -= 5;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string Display(Decision d) => d.Outcome switch
+    {
+        Outcome.Allow => "Geçebilirsiniz",
+        Outcome.Review => "Görevliye başvurun",
+        _ => d.Reason switch
+        {
+            Reason.UnknownCredential => "Bilet bulunamadı, kayıt masasına",
+            Reason.Revoked => "Bilet geçersiz",
+            Reason.OutsideValidity => "Bilet bugün geçerli değil",
+            Reason.WrongGateGroup => "Bu kapıdan giriş yok",
+            Reason.AlreadyInside => "Bilet içeride görünüyor",
+            Reason.PendingPassage => "Önceki geçiş tamamlanmadı",
+            Reason.NotReady => "Sistem hazır değil, görevliye başvurun",
+            _ => "Görevliye başvurun",
+        },
+    };
+}
+
+public sealed record PassageCounts(
+    int VerifiedEntries,
+    int EstimatedEntries,
+    int VerifiedExits,
+    int EstimatedExits,
+    int UniqueTicketsEntered,
+    int InsideVerified,
+    int InsideEstimated,
+    int Uncertain,
+    int Pending,
+    int AnonymousPassages);
+
+public sealed record DecisionCount(string Outcome, string Reason, int Count);
+
+public sealed record OutboxStatus(int Pending, int Acked, int Conflict, long LastSeq);
+
+public sealed record LaneStatus(string LaneId, string GateGroup, Direction Direction, SensorProfile Sensor, int DeadlineMs);
+
+public sealed record EdgeStatus(
+    string EdgeId,
+    string ExhibitionId,
+    bool Ready,
+    IReadOnlyList<string> NotReadyReasons,
+    bool ClockTrusted,
+    bool StorageHealthy,
+    long ListVersion,
+    string? ListDigest,
+    int TicketCount,
+    int KioskTicketCount,
+    PolicyDto? Policy,
+    PassageCounts Passages,
+    IReadOnlyList<DecisionCount> Decisions,
+    OutboxStatus Outbox,
+    LatencySnapshot Latency,
+    IReadOnlyList<RecentDecision> Recent,
+    IReadOnlyList<LaneStatus> Lanes,
+    DateTimeOffset GeneratedAt)
+{
+    public SyncStatus? Sync { get; init; }
+}

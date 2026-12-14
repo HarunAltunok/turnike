@@ -1,0 +1,134 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Turnike.Core;
+
+// Cloud ↔ Edge arasındaki kalıcı sözleşmeler. Alan adları JSON'da camelCase olarak taşınır.
+// Bir alanın anlamı değişirse SchemaVersion ana sürümü artar (Master 11.6).
+
+public static class Schema
+{
+    public const int Version = 1;
+}
+
+public sealed record PolicyDto(string TimeZone, IReadOnlyList<string> Days, string ReentryMode, int PendingGrantTimeoutMs)
+{
+    public ExhibitionPolicy ToPolicy(string exhibitionId) => new(
+        exhibitionId,
+        TimeZoneInfo.FindSystemTimeZoneById(TimeZone),
+        Days.Select(d => DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture)).ToHashSet(),
+        Enum.Parse<ReentryMode>(ReentryMode, ignoreCase: true),
+        TimeSpan.FromMilliseconds(PendingGrantTimeoutMs));
+}
+
+public sealed record TicketDto(
+    string TicketId,
+    string Code,
+    string Status,
+    IReadOnlyList<string> ValidDays,
+    IReadOnlyList<string> GateGroups,
+    string Source)
+{
+    public Ticket ToTicket() => new(
+        TicketId,
+        Code,
+        Enum.Parse<TicketStatus>(Status, ignoreCase: true),
+        ValidDays.Select(d => DateOnly.ParseExact(d, "yyyy-MM-dd", CultureInfo.InvariantCulture)).ToHashSet(),
+        GateGroups.ToHashSet(StringComparer.Ordinal),
+        Enum.Parse<TicketSource>(Source, ignoreCase: true));
+
+    public static TicketDto From(Ticket t) => new(
+        t.TicketId,
+        t.Code,
+        t.Status.ToString(),
+        t.ValidDays.Order().Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList(),
+        t.GateGroups.Order(StringComparer.Ordinal).ToList(),
+        t.Source.ToString());
+}
+
+/// <summary>Buluttan sahaya giden tam liste. Fark paketleri ilk sürümde yok; her zaman tam liste + özet.</summary>
+public sealed record ListSnapshotDto(
+    int SchemaVersion,
+    string TenantId,
+    string ExhibitionId,
+    long Version,
+    string Digest,
+    PolicyDto Policy,
+    IReadOnlyList<TicketDto> Tickets);
+
+/// <summary>Sahadan buluta tek olay. Payload JSON metnidir; aynı olay kimliğiyle farklı içerik çakışmadır.</summary>
+public sealed record EdgeEventDto(
+    string EventId,
+    string EdgeId,
+    int Epoch,
+    long Seq,
+    string Type,
+    string ExhibitionId,
+    DateTimeOffset OccurredAt,
+    string Payload);
+
+public sealed record IngestRequest(int SchemaVersion, string EdgeId, IReadOnlyList<EdgeEventDto> Events);
+
+public static class IngestStatus
+{
+    public const string Accepted = "accepted";
+    public const string Duplicate = "duplicate";
+    public const string Conflict = "conflict";
+    public const string Rejected = "rejected";
+}
+
+public sealed record IngestItemResult(string EventId, long Seq, string Status, string? Message);
+
+public sealed record IngestResponse(IReadOnlyList<IngestItemResult> Results, long ContiguousSeq);
+
+public static class EventTypes
+{
+    public const string Decision = "decision";
+    public const string Passage = "passage";
+    public const string GrantCancelled = "grant_cancelled";
+    public const string GrantExpired = "grant_expired";
+    public const string TicketIssued = "ticket_issued";
+    public const string ListActivated = "list_activated";
+}
+
+public static class ListDigest
+{
+    /// <summary>
+    /// Liste içeriğinin kanonik SHA-256 özeti. Biletler kimliğe göre sıralanır, her alan uzunluk önekiyle
+    /// yazılır; böylece ayırıcı karakter içeren kodlar da çakışma üretmez.
+    /// </summary>
+    public static string Compute(string exhibitionId, long version, PolicyDto policy, IEnumerable<TicketDto> tickets)
+    {
+        var sb = new StringBuilder();
+        void W(string s) => sb.Append(s.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(s);
+
+        W(exhibitionId);
+        W(version.ToString(CultureInfo.InvariantCulture));
+        W(policy.TimeZone);
+        W(string.Join(",", policy.Days.Order(StringComparer.Ordinal)));
+        W(policy.ReentryMode.ToLowerInvariant());
+        W(policy.PendingGrantTimeoutMs.ToString(CultureInfo.InvariantCulture));
+        foreach (var t in tickets.OrderBy(t => t.TicketId, StringComparer.Ordinal))
+        {
+            W(t.TicketId);
+            W(t.Code);
+            W(t.Status.ToLowerInvariant());
+            W(string.Join(",", t.ValidDays.Order(StringComparer.Ordinal)));
+            W(string.Join("\u001f", t.GateGroups.Order(StringComparer.Ordinal)));
+            W(t.Source.ToLowerInvariant());
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+    }
+}
+
+public static class CodeHash
+{
+    /// <summary>
+    /// Ham QR değeri günlüğe yazılmaz (MIMARI-v0.1 §6). Olaylarda kısa özet taşınır.
+    /// Not: kısa ve tahmin edilebilir kodlarda düz özet tam koruma sağlamaz (Master 7.2); anahtarlı özet V0.4.
+    /// </summary>
+    public static string Of(string code) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(code)))[..16];
+}
