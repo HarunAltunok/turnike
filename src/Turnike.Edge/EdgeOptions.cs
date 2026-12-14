@@ -1,0 +1,97 @@
+using Turnike.Core;
+
+namespace Turnike.Edge;
+
+public sealed class EdgeOptions
+{
+    public const string Section = "Edge";
+
+    /// <summary>Bu kutunun kalıcı kimliği. Olay akışının kaynağıdır.</summary>
+    public string EdgeId { get; set; } = "edge-dev";
+
+    public string TenantId { get; set; } = "tenant-dev";
+
+    public string ExhibitionId { get; set; } = "expo-dev";
+
+    /// <summary>Yetki dönemi. Soğuk yedek devrinde artırılır (Master 7.1). V0.x'te elle verilir.</summary>
+    public int Epoch { get; set; } = 1;
+
+    /// <summary>SQLite dosyası. Ağ paylaşımında olmamalı (Master 15.1).</summary>
+    public string DatabasePath { get; set; } = "data/edge.db";
+
+    /// <summary>Kapı cihazlarının kullandığı anahtar. Boşsa kontrol edilmez (yalnız geliştirme).</summary>
+    public string? DeviceKey { get; set; }
+
+    /// <summary>Kiosk / görevli ekranının anahtarı. Boşsa kontrol edilmez (yalnız geliştirme).</summary>
+    public string? KioskKey { get; set; }
+
+    /// <summary>Yönetim uçları (yerel CSV, saat onayı) anahtarı. Boşsa kontrol edilmez.</summary>
+    public string? AdminKey { get; set; }
+
+    public List<LaneOptions> Lanes { get; set; } = [];
+
+    public CloudOptions Cloud { get; set; } = new();
+
+    /// <summary>Bulut yoksa (tek başına çalışma) yerel CSV ile etkinleştirilen listenin politikası.</summary>
+    public PolicyOptions StandalonePolicy { get; set; } = new();
+
+    /// <summary>İşletim sistemi saati son güvenilir zamandan bu kadar gerideyse saat güvenilmez sayılır.</summary>
+    public int ClockBackwardToleranceSeconds { get; set; } = 120;
+
+    /// <summary>Bekleyen izinlerin süresini kontrol eden tarama aralığı.</summary>
+    public int SweepIntervalMs { get; set; } = 500;
+}
+
+public sealed class LaneOptions
+{
+    public string LaneId { get; set; } = "";
+
+    public string GateGroup { get; set; } = "main";
+
+    public Direction Direction { get; set; } = Direction.Entry;
+
+    public SensorProfile Sensor { get; set; } = SensorProfile.None;
+
+    /// <summary>Cihazın yanıt için beklediği süre eksi ağ payı. Bu süre aşılırsa açma gönderilmez (Master 10.3).</summary>
+    public int DeadlineMs { get; set; } = 1500;
+
+    /// <summary>
+    /// Cihaz aynı izin kimliğini ikinci kez uygulamıyorsa (belgeli tekilleştirme) true. Aksi halde tekrar gelen
+    /// istek kayıtlı kararı görür ama kapıyı yeniden açtırmaz (Master 10.3, T05).
+    /// </summary>
+    public bool ReplayOpensGate { get; set; }
+
+    public Lane ToLane() => new(LaneId, GateGroup, Direction, Sensor);
+}
+
+public sealed class CloudOptions
+{
+    /// <summary>Boşsa Edge tek başına çalışır ve listeyi yerel CSV'den alır.</summary>
+    public string? BaseUrl { get; set; }
+
+    public string? ApiKey { get; set; }
+
+    /// <summary>false ise arka plan eşitlemesi çalışmaz (testler SyncOnceAsync çağırır).</summary>
+    public bool BackgroundSync { get; set; } = true;
+
+    public int IntervalMs { get; set; } = 2000;
+
+    public int BatchSize { get; set; } = 500;
+
+    public int MaxBackoffMs { get; set; } = 30000;
+
+    public int RequestTimeoutMs { get; set; } = 10000;
+}
+
+public sealed class PolicyOptions
+{
+    public string TimeZone { get; set; } = "Europe/Istanbul";
+
+    public List<string> Days { get; set; } = [];
+
+    public ReentryMode ReentryMode { get; set; } = ReentryMode.Warn;
+
+    public int PendingGrantTimeoutMs { get; set; } = 8000;
+
+    public PolicyDto ToDto() => new(TimeZone, Days, ReentryMode.ToString(), PendingGrantTimeoutMs);
+}
