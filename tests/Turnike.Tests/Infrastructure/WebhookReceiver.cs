@@ -27,6 +27,9 @@ public sealed class WebhookReceiver : IAsyncDisposable
     /// <summary>Çağrı numarasına (1'den) göre dönecek HTTP kodu. Varsayılan 200.</summary>
     public Func<int, int> Respond { get; set; } = _ => 200;
 
+    /// <summary>Yanıttan önce bekleme (ms), çağrı numarasına göre. Varsayılan yok.</summary>
+    public Func<int, int> DelayMs { get; set; } = _ => 0;
+
     public string Url { get; private set; } = "";
 
     public static async Task<WebhookReceiver> StartAsync()
@@ -36,13 +39,19 @@ public sealed class WebhookReceiver : IAsyncDisposable
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         var app = builder.Build();
         var receiver = new WebhookReceiver(app);
-        app.MapPost("/{**path}", async (HttpContext ctx) =>
+        app.MapMethods("/{**path}", ["POST", "PUT", "GET"], async (HttpContext ctx) =>
         {
             using var ms = new MemoryStream();
             await ctx.Request.Body.CopyToAsync(ms);
             var n = Interlocked.Increment(ref receiver._calls);
             receiver.Requests.Enqueue(new Received(ctx.Request.Path, ctx.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(),
                 StringComparer.OrdinalIgnoreCase), ms.ToArray(), DateTimeOffset.UtcNow));
+            var delay = receiver.DelayMs(n);
+            if (delay > 0)
+            {
+                await Task.Delay(delay);
+            }
+
             return Results.StatusCode(receiver.Respond(n));
         });
         await app.StartAsync();

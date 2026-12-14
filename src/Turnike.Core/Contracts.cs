@@ -90,6 +90,7 @@ public static class EventTypes
     public const string GrantExpired = "grant_expired";
     public const string TicketIssued = "ticket_issued";
     public const string ListActivated = "list_activated";
+    public const string GateCommand = "gate_command";
 }
 
 public static class ListDigest

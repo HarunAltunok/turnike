@@ -82,6 +82,9 @@ public enum Reason
 
     /// <summary>Devralmadan sonra son yedekle bulut arasındaki boşluk henüz onaylanmadı; kesin tekrar engeli askıda.</summary>
     TakeoverGapUnresolved,
+
+    /// <summary>Karar izin verdi ama ayrı kapı komutu (röle/denetleyici) uygulanmadı; kapı açılmadı (Master 10.3).</summary>
+    GateCommandFailed,
 }
 
 public enum TicketStatus

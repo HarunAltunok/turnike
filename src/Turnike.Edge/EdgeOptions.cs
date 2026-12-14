@@ -61,6 +61,9 @@ public sealed class EdgeOptions
 
     /// <summary>Bekleyen izinlerin süresini kontrol eden tarama aralığı.</summary>
     public int SweepIntervalMs { get; set; } = 500;
+
+    /// <summary>Cihaz bekleme sınırını bildirirse (X-Client-Timeout-Ms) karar bütçesinden düşülecek ağ ve gönderim payı.</summary>
+    public int ClientBudgetMarginMs { get; set; } = 150;
 }
 
 public sealed class LaneOptions
@@ -81,6 +84,20 @@ public sealed class LaneOptions
     /// istek kayıtlı kararı görür ama kapıyı yeniden açtırmaz (Master 10.3, T05).
     /// </summary>
     public bool ReplayOpensGate { get; set; }
+
+    /// <summary>Bu hatta ayrı cihaz anahtarı. Doluysa genel DeviceKey bu hat için geçmez (cihaz yalnız kendi hattına okutur).</summary>
+    public string? DeviceKey { get; set; }
+
+    /// <summary>İstek kimliği göndermeyen cihazlarda aynı kodun tekrar sayılacağı pencere (ms). 0 kapatır.</summary>
+    public int DuplicateSuppressMs { get; set; } = 1500;
+
+    /// <summary>Hat başına saniyede en fazla istek; aşan istek 429 alır (takılı kalmış cihaz diğer hatları yavaşlatmasın).</summary>
+    public int MaxRequestsPerSecond { get; set; } = 50;
+
+    /// <summary>Okuyucu kendisi açamıyorsa kararı uygulayan ayrı HTTP komutu. Boşsa okuyucunun yanıtı açma işlevi görür.</summary>
+    public Devices.GateCommandOptions? Command { get; set; }
+
+    public Devices.SimpleReaderOptions SimpleReader { get; set; } = new();
 
     public Lane ToLane() => new(LaneId, GateGroup, Direction, Sensor);
 }

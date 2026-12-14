@@ -1,3 +1,4 @@
+using Turnike.Edge.Devices;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
@@ -71,6 +72,10 @@ builder.Services.AddHttpClient(CloudSync.HttpClientName, (sp, http) =>
 }).ConfigurePrimaryHttpMessageHandler(sp => CloudHandler.Create(sp.GetRequiredService<IOptions<EdgeOptions>>().Value));
 
 builder.Services.AddSingleton<LocalSessions>();
+builder.Services.AddSingleton<Turnike.Edge.Devices.DeviceHealth>();
+builder.Services.AddSingleton<Turnike.Edge.Devices.DuplicateFilter>();
+builder.Services.AddSingleton<Turnike.Edge.Devices.GateCommander>();
+Turnike.Edge.Devices.GateCommander.Register(builder.Services);
 builder.Services.AddAuthentication(LocalAuthHandler.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, LocalAuthHandler>(LocalAuthHandler.SchemeName, null);
 builder.Services.AddAuthorization(a =>
@@ -111,20 +116,8 @@ app.UseAuthorization();
 
 var edge = app.Services.GetRequiredService<IOptions<EdgeOptions>>().Value;
 
-// ---- Kapı cihazları (HTTP adaptörü) ----
-var device = app.MapGroup("/api/lanes/{laneId}").AddEndpointFilter(KeyFilter(edge.DeviceKey, "X-Device-Key"));
-
-device.MapPost("/scan", async (string laneId, ScanRequest req, AccessController c, TimeProvider time, CancellationToken ct) =>
-{
-    var arrival = time.GetTimestamp();
-    return await Handle(() => c.ScanAsync(laneId, req, arrival, ct));
-});
-
-device.MapPost("/passage", (string laneId, PassageRequest req, AccessController c, CancellationToken ct) =>
-    Handle(() => c.PassageAsync(laneId, req, ct)));
-
-device.MapPost("/grants/{grantId}/not-applied", (string laneId, string grantId, AccessController c, CancellationToken ct) =>
-    Handle(async () => new { status = await c.GrantNotAppliedAsync(laneId, grantId, ct) }));
+// ---- Kapı cihazları (HTTP adaptörü, Devices/ReaderEndpoints.cs) ----
+app.MapReaderEndpoints(edge);
 
 // ---- Kiosk / görevli masası ----
 app.MapPost("/api/kiosk/tickets", (KioskTicketRequest req, AccessController c, CancellationToken ct) =>
@@ -212,8 +205,8 @@ admin.MapPost("/takeover/confirm-gap", (AccessController c, CancellationToken ct
     Handle(async () => { await c.ConfirmTakeoverGapAsync(ct); return new { gapUnresolved = false }; }));
 
 // ---- Durum ----
-var status = app.MapGet("/api/status", (AccessController c, CloudSync s, Turnike.Edge.Recovery.BackupManager b) =>
-    c.Status() with { Sync = s.Status, Backup = b.Status });
+var status = app.MapGet("/api/status", (AccessController c, CloudSync s, Turnike.Edge.Recovery.BackupManager b,
+    Turnike.Edge.Devices.DeviceHealth d) => c.Status() with { Sync = s.Status, Backup = b.Status, Devices = d.Snapshot() });
 if (!edge.AllowAnonymousStatus)
 {
     status.RequireAuthorization(Roles.Viewer);
