@@ -132,3 +132,17 @@ public static class CodeHash
     public static string Of(string code) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(code)))[..16];
 }
+
+/// <summary>Olaylarla taşınan bilet durumu. Bulut her bilet için en yüksek revizyonu tutar (son bilinen görünüm).</summary>
+public sealed record TicketStateDto(
+    Presence Presence,
+    Evidence Evidence,
+    long Revision,
+    int VerifiedEntries,
+    int EstimatedEntries,
+    int VerifiedExits,
+    int EstimatedExits)
+{
+    public static TicketStateDto From(TicketState s) => new(
+        s.Presence, s.Evidence, s.Revision, s.VerifiedEntries, s.EstimatedEntries, s.VerifiedExits, s.EstimatedExits);
+}
