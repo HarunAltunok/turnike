@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Turnike.Cloud/Turnike.Cloud.csproj" />
+    <Project Path="src/Turnike.Core/Turnike.Core.csproj" />
+    <Project Path="src/Turnike.Edge/Turnike.Edge.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Turnike.Tests/Turnike.Tests.csproj" />
+  </Folder>
+</Solution>
