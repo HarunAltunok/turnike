@@ -24,6 +24,14 @@ Tasarım belgeleri (Master, MIMARI-v0.1, SAHA-DONANIM) Harun'un 14 Aralık 2026 
   304 desteği, idempotent olay kabulü (tekrar / çakışma ayrımı, olay başına kayıt noktası, kesintisiz sıra konumu),
   olaylardan son bilinen bilet durumu (yüksek revizyon kazanır), çevrimdışı kiosk biletlerinin sonraki sürüme girmesi,
   firma izolasyonu.
+- **Panel** (`panel/`, React 19 + TypeScript + Vite, tek ekran): yerel Edge görünümü (hazırlık, doğrulanmış ve
+  tahmini sayılar ayrı, karar gerekçeleri, hatlar, son kararlar, eşitleme kuyruğu, yanıt süresi) ve bulut görünümü
+  (saha bağlantıları, kesintisiz sıra ve boşluk, aynı sayımlar). Veri eskidiğinde "ESKİ VERİ" etiketi.
+  `npm run build:edge` paneli Edge'in `wwwroot` klasörüne koyar; böylece internet yokken de Edge adresinden açılır.
+  Tailwind, shadcn, ECharts ve TanStack Query tek ekran için eklenmedi. Ekran görüntüleri: `docs/img/`.
+- **Gerçek süreçlerle deneme**: Cloud ve Edge ayrı süreç (Release) olarak çalıştırıldı, 4.000 biletlik CSV curl ile
+  yüklendi, Edge listeyi kendisi çekti, okutma/sensör/kiosk yapıldı, bulut kapatıldı (Edge karar vermeye devam etti,
+  kuyruk birikti, panel hatayı gösterdi), Edge yeniden başlatıldı, bulut geri geldi, sayımlar eşitlendi.
 - **Testler** (89, hepsi geçiyor, PostgreSQL 16 ile): çekirdek, CSV, Edge HTTP, bulut, uçtan uca demo akışı,
   kayıp onay, kesinti sırasında yeniden başlatma, bozuk/eski liste, iki yük senaryosu.
 
@@ -56,7 +64,7 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 8. **Ham QR günlüğe yazılmaz**, bilinmeyen kodlarda 16 hanelik SHA-256 öneki taşınır. Kısa kodlar için anahtarlı
    özet gerekir (Master 7.2), yapılmadı.
 9. **Excel (.xlsx) doğrudan okunmuyor**, yalnız CSV. Excel'den "CSV UTF-8" olarak kaydedilmeli, kod sütunu metin.
-10. **SignalR yok**, panel durum ucunu sorgular. Master K06 SignalR'ı canlı bildirim için öngörüyor; kalıcı
+10. **SignalR yok**, panel durum ucunu 2 saniyede bir sorgular. Master K06 SignalR'ı canlı bildirim için öngörüyor; kalıcı
     aktarım zaten HTTPS.
 11. Varsayılan dal `master` (repo boştu, ilk commit README ile açıldı).
 
@@ -70,8 +78,7 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 
 ### Sıradaki adımlar
 
-1. Panel tek ekran (React + TS) → bu PR'da.
-2. Saha görüşmesi ve V0.2 masa testi: gerçek okuyucunun ne gönderdiği. Kod bunu bekliyor.
-3. Güç kesintisi testi gerçek cihazda (mini PC veya hedef dizüstü), 10.000 biletle açılış süresi.
-4. Soğuk yedek devri için yetki dönemi artırma prosedürü ve testi (T19).
-5. mTLS + RLS (V0.4), xlsx okuma, anahtarlı kod özeti.
+1. Saha görüşmesi ve V0.2 masa testi: gerçek okuyucunun ne gönderdiği. Kod bunu bekliyor.
+2. Güç kesintisi testi gerçek cihazda (mini PC veya hedef dizüstü), 10.000 biletle açılış süresi.
+3. Soğuk yedek devri için yetki dönemi artırma prosedürü ve testi (T19).
+4. mTLS + RLS (V0.4), xlsx okuma, anahtarlı kod özeti.
