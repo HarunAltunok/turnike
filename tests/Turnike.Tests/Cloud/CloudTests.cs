@@ -19,7 +19,7 @@ public sealed class CloudTests : IAsyncLifetime
         _db = await PostgresDatabase.TryCreateAsync();
         if (_db is not null)
         {
-            _cloud = new CloudHost(_db.ConnectionString);
+            _cloud = new CloudHost(_db);
             await Cloud.SetupExhibitionAsync(CloudHost.TenantA, "expo-1");
             await Cloud.SetupExhibitionAsync(CloudHost.TenantB, "expo-b");
         }
@@ -199,13 +199,13 @@ public sealed class CloudTests : IAsyncLifetime
     {
         using var admin = Cloud.Admin();
         var bad = await admin.PostAsJsonAsync("/api/exhibitions",
-            new CreateExhibitionRequest(CloudHost.TenantA, "x", "X", "Mars/Olympus", ["2026-12-15"]));
+            new CreateExhibitionRequest("x", "X", "Mars/Olympus", ["2026-12-15"], TenantId: CloudHost.TenantA));
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
         var badDay = await admin.PostAsJsonAsync("/api/exhibitions",
-            new CreateExhibitionRequest(CloudHost.TenantA, "y", "Y", "Europe/Istanbul", ["15.12.2026"]));
+            new CreateExhibitionRequest("y", "Y", "Europe/Istanbul", ["15.12.2026"], TenantId: CloudHost.TenantA));
         Assert.Equal(HttpStatusCode.BadRequest, badDay.StatusCode);
         var dup = await admin.PostAsJsonAsync("/api/exhibitions",
-            new CreateExhibitionRequest(CloudHost.TenantA, "expo-1", "Again", "Europe/Istanbul", ["2026-12-15"]));
+            new CreateExhibitionRequest("expo-1", "Again", "Europe/Istanbul", ["2026-12-15"], TenantId: CloudHost.TenantA));
         Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
     }
 }

@@ -1,0 +1,283 @@
+using Npgsql;
+
+namespace Turnike.Cloud.Data;
+
+/// <summary>
+/// Sıralı, yalnız ileri giden şema göçleri. Uygulanan sürüm <c>schema_migrations</c> içinde tutulur; iki süreç
+/// aynı anda başlarsa danışma kilidi sırayı korur. Uygulanmış bir göçün metni değiştirilmez, yenisi eklenir.
+/// </summary>
+public static class Migrations
+{
+    /// <summary>Firma verisi taşıyan, satır düzeyi güvenlikle korunan tablolar.</summary>
+    public static readonly IReadOnlyList<string> TenantTables =
+    [
+        "exhibitions", "tickets", "list_versions", "imports", "events", "event_conflicts", "edge_streams",
+        "decisions", "ticket_state_view", "audit_log",
+    ];
+
+    private static readonly (int Version, string Name, string Sql)[] All =
+    [
+        (1, "tenancy-identity-rls", """
+            -- Dizin tabloları: kimlik çözümü için firma bağlamından önce okunur, ziyaretçi verisi taşımaz.
+            CREATE TABLE tenants(
+                tenant_id text PRIMARY KEY,
+                name text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                disabled_at timestamptz);
+            CREATE TABLE exhibition_directory(
+                exhibition_id text PRIMARY KEY,
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                UNIQUE(tenant_id, exhibition_id));
+            CREATE TABLE edges(
+                edge_id text PRIMARY KEY,
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                name text NOT NULL,
+                api_key_hash text,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                revoked_at timestamptz);
+            CREATE TABLE edge_certificates(
+                thumbprint text PRIMARY KEY,
+                edge_id text NOT NULL REFERENCES edges(edge_id),
+                subject text NOT NULL,
+                not_before timestamptz NOT NULL,
+                not_after timestamptz NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                revoked_at timestamptz);
+            CREATE TABLE users(
+                user_id uuid PRIMARY KEY,
+                tenant_id text REFERENCES tenants(tenant_id),
+                username text NOT NULL,
+                display_name text NOT NULL,
+                password_hash text NOT NULL,
+                role text NOT NULL CHECK (role IN ('platform_admin','tenant_admin','operator','viewer')),
+                failed_attempts int NOT NULL DEFAULT 0,
+                locked_until timestamptz,
+                disabled_at timestamptz,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                password_changed_at timestamptz NOT NULL DEFAULT now(),
+                CHECK ((role = 'platform_admin') = (tenant_id IS NULL)));
+            CREATE UNIQUE INDEX ux_users_username ON users(lower(username));
+            CREATE TABLE sessions(
+                token_hash text PRIMARY KEY,
+                user_id uuid NOT NULL REFERENCES users(user_id),
+                created_at timestamptz NOT NULL,
+                expires_at timestamptz NOT NULL,
+                last_seen timestamptz NOT NULL,
+                revoked_at timestamptz,
+                client_ip text);
+            CREATE INDEX ix_sessions_user ON sessions(user_id);
+
+            -- Firma verisi. Her satırda firma kimliği zorunlu; ilişkiler firma ve etkinliği birlikte doğrular.
+            CREATE TABLE exhibitions(
+                tenant_id text NOT NULL,
+                exhibition_id text PRIMARY KEY,
+                name text NOT NULL,
+                time_zone text NOT NULL,
+                days text[] NOT NULL,
+                reentry_mode text NOT NULL,
+                pending_grant_timeout_ms int NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE(tenant_id, exhibition_id),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibition_directory(tenant_id, exhibition_id));
+            CREATE TABLE tickets(
+                tenant_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                ticket_id text NOT NULL,
+                external_ref text,
+                code text NOT NULL,
+                status text NOT NULL,
+                valid_days text[] NOT NULL,
+                gate_groups text[] NOT NULL,
+                source text NOT NULL,
+                updated_version bigint NOT NULL,
+                PRIMARY KEY(exhibition_id, ticket_id),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id),
+                CONSTRAINT ux_tickets_code UNIQUE(exhibition_id, code) DEFERRABLE INITIALLY DEFERRED);
+            CREATE UNIQUE INDEX ux_tickets_ref ON tickets(exhibition_id, external_ref) WHERE external_ref IS NOT NULL;
+            CREATE TABLE list_versions(
+                tenant_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                version bigint NOT NULL,
+                digest text NOT NULL,
+                ticket_count int NOT NULL,
+                origin text NOT NULL,
+                snapshot text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY(exhibition_id, version),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            CREATE TABLE imports(
+                tenant_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                file_sha256 text NOT NULL,
+                version bigint,
+                result text NOT NULL,
+                created_by text,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY(exhibition_id, file_sha256),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            CREATE TABLE events(
+                tenant_id text NOT NULL,
+                event_id text NOT NULL,
+                edge_id text NOT NULL,
+                epoch int NOT NULL,
+                seq bigint NOT NULL,
+                type text NOT NULL,
+                exhibition_id text NOT NULL,
+                occurred_at timestamptz NOT NULL,
+                payload text NOT NULL,
+                received_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY(tenant_id, event_id),
+                UNIQUE(edge_id, epoch, seq),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            CREATE INDEX ix_events_exhibition ON events(exhibition_id, received_at);
+            CREATE TABLE event_conflicts(
+                id bigserial PRIMARY KEY,
+                tenant_id text NOT NULL,
+                event_id text NOT NULL,
+                edge_id text NOT NULL,
+                seq bigint NOT NULL,
+                payload text NOT NULL,
+                note text NOT NULL,
+                received_at timestamptz NOT NULL DEFAULT now());
+            CREATE TABLE edge_streams(
+                edge_id text NOT NULL,
+                epoch int NOT NULL,
+                tenant_id text NOT NULL,
+                contiguous_seq bigint NOT NULL DEFAULT 0,
+                last_seen timestamptz,
+                PRIMARY KEY(edge_id, epoch));
+            CREATE TABLE decisions(
+                tenant_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                attempt_id text NOT NULL,
+                lane_id text NOT NULL,
+                direction text NOT NULL,
+                ticket_id text,
+                outcome text NOT NULL,
+                reason text NOT NULL,
+                occurred_at timestamptz NOT NULL,
+                PRIMARY KEY(exhibition_id, attempt_id),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            CREATE TABLE ticket_state_view(
+                tenant_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                ticket_id text NOT NULL,
+                presence text NOT NULL,
+                evidence text NOT NULL,
+                revision bigint NOT NULL,
+                verified_entries int NOT NULL,
+                estimated_entries int NOT NULL,
+                verified_exits int NOT NULL,
+                estimated_exits int NOT NULL,
+                PRIMARY KEY(exhibition_id, ticket_id),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            CREATE TABLE audit_log(
+                id bigserial PRIMARY KEY,
+                tenant_id text,
+                actor text NOT NULL,
+                action text NOT NULL,
+                target text,
+                detail text,
+                client_ip text,
+                at timestamptz NOT NULL DEFAULT now());
+            CREATE INDEX ix_audit_tenant ON audit_log(tenant_id, at);
+            """),
+    ];
+
+    public static int Latest => All[^1].Version;
+
+    public static async Task ApplyAsync(NpgsqlConnection conn, string? appRole, ILogger log, CancellationToken ct)
+    {
+        await Exec(conn, null, "SELECT pg_advisory_lock(7310001)", ct);
+        try
+        {
+            await Exec(conn, null, """
+                CREATE TABLE IF NOT EXISTS schema_migrations(
+                    version int PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())
+                """, ct);
+            var applied = new HashSet<int>();
+            await using (var cmd = new NpgsqlCommand("SELECT version FROM schema_migrations", conn))
+            await using (var r = await cmd.ExecuteReaderAsync(ct))
+            {
+                while (await r.ReadAsync(ct))
+                {
+                    applied.Add(r.GetInt32(0));
+                }
+            }
+
+            foreach (var (version, name, sql) in All.Where(m => !applied.Contains(m.Version)))
+            {
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                await Exec(conn, tx, sql, ct);
+                await Exec(conn, tx, await RlsSqlAsync(conn, tx, ct), ct);
+                await using (var ins = new NpgsqlCommand("INSERT INTO schema_migrations(version, name) VALUES($1,$2)", conn, tx))
+                {
+                    ins.Parameters.AddWithValue(version);
+                    ins.Parameters.AddWithValue(name);
+                    await ins.ExecuteNonQueryAsync(ct);
+                }
+
+                await tx.CommitAsync(ct);
+                log.LogInformation("Şema göçü uygulandı: {Version} {Name}", version, name);
+            }
+
+            if (!string.IsNullOrWhiteSpace(appRole))
+            {
+                var role = Quote(appRole);
+                await Exec(conn, null, $"""
+                    GRANT USAGE ON SCHEMA public TO {role};
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role};
+                    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role};
+                    REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM {role};
+                    """, ct);
+            }
+        }
+        finally
+        {
+            await Exec(conn, null, "SELECT pg_advisory_unlock(7310001)", ct);
+        }
+    }
+
+    /// <summary>
+    /// Her firma tablosunda RLS açık ve zorunlu (tablo sahibi de tabi). Bağlam yoksa current_setting NULL döner ve
+    /// hiçbir satır görünmez, hiçbir satır yazılamaz. Denetim kaydında firmasız (platform) satır yazılabilir ama okunamaz.
+    /// </summary>
+    private static async Task<string> RlsSqlAsync(NpgsqlConnection conn, NpgsqlTransaction tx, CancellationToken ct)
+    {
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        await using (var q = new NpgsqlCommand("SELECT tablename FROM pg_tables WHERE schemaname='public'", conn, tx))
+        await using (var r = await q.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                existing.Add(r.GetString(0));
+            }
+        }
+
+        var sb = new System.Text.StringBuilder("SELECT 1;");
+        foreach (var t in TenantTables.Where(existing.Contains))
+        {
+            var check = t == "audit_log"
+                ? $"tenant_id = current_setting('{CloudDb.TenantSetting}', true) OR tenant_id IS NULL"
+                : $"tenant_id = current_setting('{CloudDb.TenantSetting}', true)";
+            sb.AppendLine($"""
+                ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE {t} FORCE ROW LEVEL SECURITY;
+                DROP POLICY IF EXISTS tenant_isolation ON {t};
+                CREATE POLICY tenant_isolation ON {t}
+                    USING (tenant_id = current_setting('{CloudDb.TenantSetting}', true))
+                    WITH CHECK ({check});
+                """);
+        }
+
+        return sb.ToString();
+    }
+
+    private static string Quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"") + "\"";
+
+    private static async Task Exec(NpgsqlConnection conn, NpgsqlTransaction? tx, string sql, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+}

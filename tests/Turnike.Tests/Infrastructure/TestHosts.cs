@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using Turnike.Cloud;
+using Turnike.Cloud.Security;
 using Turnike.Core;
 using Turnike.Edge;
 
@@ -29,50 +30,88 @@ public sealed class NetworkSwitch
     public int Requests;
 }
 
-/// <summary>Her test sınıfı için ayrı PostgreSQL veritabanı. Sunucu yoksa bulut testleri atlanır.</summary>
+/// <summary>
+/// Her test sınıfı için ayrı PostgreSQL veritabanı ve en az yetkili uygulama rolü (tablo sahibi değil, BYPASSRLS
+/// değil). Göçler sahip rolüyle, uygulama ayrı rolle çalışır; böylece RLS gerçek koşulda sınanır. Sunucu yoksa
+/// bulut testleri atlanır. Rol oluşturma yetkisi (CREATEROLE) yoksa sahip rolüyle devam edilir.
+/// </summary>
 public sealed class PostgresDatabase : IAsyncDisposable
 {
+    public const string AppPassword = "app-test-password";
+
     public static readonly string AdminConnectionString =
         Environment.GetEnvironmentVariable("TURNIKE_TEST_PG")
         ?? "Host=localhost;Port=5432;Username=turnike;Password=turnike;Database=postgres;Timeout=3";
 
-    private PostgresDatabase(string name, string connectionString)
+    private PostgresDatabase(string name, string ownerConnectionString, string appConnectionString, string? appRole)
     {
         Name = name;
-        ConnectionString = connectionString;
+        OwnerConnectionString = ownerConnectionString;
+        ConnectionString = appConnectionString;
+        AppRole = appRole;
     }
 
     public string Name { get; }
 
+    /// <summary>Şema sahibi (göç) bağlantısı.</summary>
+    public string OwnerConnectionString { get; }
+
+    /// <summary>Uygulama rolü bağlantısı.</summary>
     public string ConnectionString { get; }
+
+    /// <summary>Ayrı uygulama rolü oluşturulabildiyse adı.</summary>
+    public string? AppRole { get; }
 
     public static async Task<PostgresDatabase?> TryCreateAsync()
     {
-        var name = "turnike_test_" + Guid.NewGuid().ToString("N")[..12];
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var name = "turnike_test_" + suffix;
+        string? role = "turnike_app_" + suffix;
         try
         {
             await using var conn = new NpgsqlConnection(AdminConnectionString);
             await conn.OpenAsync();
-            await using var cmd = new NpgsqlCommand($"CREATE DATABASE {name}", conn);
-            await cmd.ExecuteNonQueryAsync();
+            await using (var cmd = new NpgsqlCommand($"CREATE DATABASE {name}", conn))
+            {
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            try
+            {
+                await using var r = new NpgsqlCommand($"CREATE ROLE {role} LOGIN PASSWORD '{AppPassword}' NOSUPERUSER NOBYPASSRLS", conn);
+                await r.ExecuteNonQueryAsync();
+            }
+            catch (PostgresException)
+            {
+                role = null;
+            }
         }
         catch (Exception e) when (e is NpgsqlException or System.Net.Sockets.SocketException or TimeoutException)
         {
             return null;
         }
 
-        var cs = new NpgsqlConnectionStringBuilder(AdminConnectionString) { Database = name, Pooling = false }.ToString();
-        return new PostgresDatabase(name, cs);
+        var owner = new NpgsqlConnectionStringBuilder(AdminConnectionString) { Database = name, Pooling = false }.ToString();
+        var app = role is null
+            ? owner
+            : new NpgsqlConnectionStringBuilder(AdminConnectionString) { Database = name, Username = role, Password = AppPassword }.ToString();
+        return new PostgresDatabase(name, owner, app, role);
     }
 
     public async ValueTask DisposeAsync()
     {
+        NpgsqlConnection.ClearAllPools();
         try
         {
             await using var conn = new NpgsqlConnection(AdminConnectionString);
             await conn.OpenAsync();
             await using var cmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS {Name} WITH (FORCE)", conn);
             await cmd.ExecuteNonQueryAsync();
+            if (AppRole is not null)
+            {
+                await using var r = new NpgsqlCommand($"DROP ROLE IF EXISTS {AppRole}", conn);
+                await r.ExecuteNonQueryAsync();
+            }
         }
         catch (NpgsqlException)
         {
@@ -87,12 +126,16 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
     public const string TenantA = "tenant-a";
     public const string TenantB = "tenant-b";
 
-    private readonly string _connectionString;
+    private readonly PostgresDatabase _db;
+    private readonly Dictionary<string, string?> _extra;
 
-    public CloudHost(string connectionString)
+    public CloudHost(PostgresDatabase db, Dictionary<string, string?>? extra = null)
     {
-        _connectionString = connectionString;
+        _db = db;
+        _extra = extra ?? [];
     }
+
+    public PostgresDatabase Database => _db;
 
     public static IReadOnlyList<(string EdgeId, string Tenant, string Key)> EdgeKeys { get; } =
     [
@@ -104,12 +147,18 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
-        builder.ConfigureAppConfiguration((_, c) =>
         {
+            // Program bazı ayarları oluşturma sırasında okur; UseSetting bu aşamada görünür.
             var settings = new Dictionary<string, string?>
             {
-                ["ConnectionStrings:Cloud"] = _connectionString,
+                ["ConnectionStrings:Cloud"] = _db.ConnectionString,
+                ["ConnectionStrings:CloudMaintenance"] = _db.OwnerConnectionString,
+                ["Cloud:Database:AppRole"] = _db.AppRole,
+                ["Cloud:Database:RequireLeastPrivilege"] = (_db.AppRole is not null).ToString(),
                 ["Cloud:AdminKey"] = AdminKey,
+                ["Cloud:AllowEdgeApiKeys"] = "true",
+                ["Cloud:Sessions:PasswordIterations"] = "1000",
+                ["Cloud:Sessions:LoginPerMinutePerIp"] = "1000",
                 ["Logging:LogLevel:Default"] = "Warning",
             };
             for (var i = 0; i < EdgeKeys.Count; i++)
@@ -119,8 +168,16 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
                 settings[$"Cloud:Edges:{i}:ApiKey"] = EdgeKeys[i].Key;
             }
 
-            c.AddInMemoryCollection(settings);
-        });
+            foreach (var (k, v) in _extra)
+            {
+                settings[k] = v;
+            }
+
+            foreach (var (k, v) in settings)
+            {
+                builder.UseSetting(k, v);
+            }
+        }
     }
 
     public HttpClient Admin()
@@ -139,13 +196,33 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
         return c;
     }
 
+    /// <summary>Kullanıcı oluşturur (yönetim anahtarıyla) ve oturum açmış istemci döner.</summary>
+    public async Task<HttpClient> AsUserAsync(string username, string role, string? tenant, string password = "correct-horse-battery")
+    {
+        using (var admin = Admin())
+        {
+            var resp = await admin.PostAsJsonAsync("/api/users", new CreateUserRequest(username, username, password, role, tenant));
+            Assert.True(resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.Conflict, await resp.Content.ReadAsStringAsync());
+        }
+
+        return await LoginAsync(username, password);
+    }
+
+    public async Task<HttpClient> LoginAsync(string username, string password)
+    {
+        var c = CreateClient();
+        var login = await c.PostAsJsonAsync("/api/auth/login", new { username, password }).OkAsync<LoginResult>();
+        c.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", login.Token);
+        return c;
+    }
+
     public async Task SetupExhibitionAsync(string tenant, string exhibitionId, string reentryMode = "Warn", string[]? days = null)
     {
         using var admin = Admin();
         (await admin.PostAsJsonAsync("/api/tenants", new CreateTenantRequest(tenant, tenant))).EnsureSuccessStatusCode();
         var resp = await admin.PostAsJsonAsync("/api/exhibitions", new CreateExhibitionRequest(
-            tenant, exhibitionId, "Test Fuarı", "Europe/Istanbul", [.. (days ?? ["2026-12-15", "2026-12-16", "2026-12-17"])],
-            reentryMode, 8000));
+            exhibitionId, "Test Fuarı", "Europe/Istanbul", [.. (days ?? ["2026-12-15", "2026-12-16", "2026-12-17"])],
+            reentryMode, 8000, tenant));
         Assert.True(resp.IsSuccessStatusCode, await resp.Content.ReadAsStringAsync());
     }
 
@@ -164,8 +241,11 @@ public sealed class CloudHost : WebApplicationFactory<CloudEntryPoint>
         return (await admin.GetFromJsonAsync<ExhibitionSummary>($"/api/exhibitions/{exhibitionId}/summary", Json.Options))!;
     }
 
-    public async Task<List<CloudTicket>> TicketsAsync(string exhibitionId) =>
-        await Services.GetRequiredService<CloudStore>().TicketsAsync(exhibitionId, CancellationToken.None);
+    public async Task<List<CloudTicket>> TicketsAsync(string exhibitionId)
+    {
+        var tenant = await Services.GetRequiredService<IdentityStore>().ExhibitionTenantAsync(exhibitionId, CancellationToken.None);
+        return await Services.GetRequiredService<CloudStore>().TicketsAsync(tenant!, exhibitionId, CancellationToken.None);
+    }
 }
 
 /// <summary>Bir Edge örneği. Aynı veritabanı yoluyla yeniden oluşturmak yeniden başlatmayı taklit eder.</summary>
@@ -236,7 +316,7 @@ public sealed class EdgeHost : WebApplicationFactory<EdgeEntryPoint>
 
     public async Task<EdgeStatus> StatusAsync()
     {
-        using var c = CreateClient();
+        using var c = AdminClient();
         return (await c.GetFromJsonAsync<EdgeStatus>("/api/status", Json.Options))!;
     }
 
@@ -287,6 +367,9 @@ public sealed class EdgeConfig
 
     public string[] StandaloneDays { get; init; } = ["2026-12-15", "2026-12-16", "2026-12-17"];
 
+    /// <summary>Ek veya ezen ayarlar (ör. gerçek bulut adresi, istemci sertifikası).</summary>
+    public Dictionary<string, string?> Extra { get; init; } = [];
+
     public Dictionary<string, string?> ToSettings(bool withCloud)
     {
         var s = new Dictionary<string, string?>
@@ -309,6 +392,11 @@ public sealed class EdgeConfig
         for (var i = 0; i < StandaloneDays.Length; i++)
         {
             s[$"Edge:StandalonePolicy:Days:{i}"] = StandaloneDays[i];
+        }
+
+        foreach (var (k, v) in Extra)
+        {
+            s[k] = v;
         }
 
         for (var i = 0; i < Lanes.Count; i++)

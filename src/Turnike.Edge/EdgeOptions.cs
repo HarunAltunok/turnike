@@ -30,6 +30,22 @@ public sealed class EdgeOptions
 
     public List<LaneOptions> Lanes { get; set; } = [];
 
+    /// <summary>Yerel panel kullanıcıları (parola özetiyle).</summary>
+    public List<LocalUserOptions> Users { get; set; } = [];
+
+    /// <summary>true ise /api/status girişsiz okunabilir (yalnız geliştirme veya kapalı görevli ağı).</summary>
+    public bool AllowAnonymousStatus { get; set; }
+
+    public int SessionHours { get; set; } = 12;
+
+    public int MaxFailedLogins { get; set; } = 5;
+
+    /// <summary>
+    /// true ise cihaz, kiosk ve yönetim anahtarlarından biri boşsa hizmet başlamaz. Geliştirmede kapatılabilir;
+    /// boş anahtar o uç için denetimsiz erişim demektir.
+    /// </summary>
+    public bool RequireKeys { get; set; } = true;
+
     public CloudOptions Cloud { get; set; } = new();
 
     /// <summary>Bulut yoksa (tek başına çalışma) yerel CSV ile etkinleştirilen listenin politikası.</summary>
@@ -69,7 +85,26 @@ public sealed class CloudOptions
     /// <summary>Boşsa Edge tek başına çalışır ve listeyi yerel CSV'den alır.</summary>
     public string? BaseUrl { get; set; }
 
+    /// <summary>Yalnız geliştirme: bulutta AllowEdgeApiKeys açıksa X-Api-Key ile kimlik. Sahada istemci sertifikası kullanılır.</summary>
     public string? ApiKey { get; set; }
+
+    /// <summary>
+    /// Cihaz istemci sertifikası (.pfx/.p12 veya PEM). Özel anahtar bu kutudan çıkmaz; dosya yalnız hizmet
+    /// kullanıcısınca okunabilir olmalıdır (0600). Yedeğe ve destek paketine girmez.
+    /// </summary>
+    public string? ClientCertificatePath { get; set; }
+
+    /// <summary>PEM sertifikanın ayrı anahtar dosyası (isteğe bağlı).</summary>
+    public string? ClientKeyPath { get; set; }
+
+    /// <summary>PFX parolası. Ortam değişkeninden verilmesi önerilir (Edge__Cloud__ClientCertificatePassword).</summary>
+    public string? ClientCertificatePassword { get; set; }
+
+    /// <summary>
+    /// Bulut sunucu sertifikasını doğrulayacak özel kök (PEM). Boşsa işletim sisteminin güven deposu kullanılır.
+    /// Doluysa yalnız bu kökten zincirlenen sunucu sertifikası kabul edilir (sabitleme).
+    /// </summary>
+    public string? ServerCaPath { get; set; }
 
     /// <summary>false ise arka plan eşitlemesi çalışmaz (testler SyncOnceAsync çağırır).</summary>
     public bool BackgroundSync { get; set; } = true;

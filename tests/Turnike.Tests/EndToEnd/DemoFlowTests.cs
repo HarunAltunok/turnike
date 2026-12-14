@@ -37,7 +37,7 @@ public sealed class DemoFlowTests : IAsyncLifetime
         _db = await PostgresDatabase.TryCreateAsync();
         if (_db is not null)
         {
-            _cloud = new CloudHost(_db.ConnectionString);
+            _cloud = new CloudHost(_db);
             await Cloud.SetupExhibitionAsync(CloudHost.TenantA, "expo-1");
         }
     }
