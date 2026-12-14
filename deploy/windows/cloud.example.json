@@ -30,6 +30,9 @@
     "Bootstrap": {
       "AdminUsername": "",
       "AdminPassword": ""
+    },
+    "Webhooks": {
+      "SecretKeyPath": "C:\\ProgramData\\Turnike\\cloud\\webhook.key"
     }
   }
 }

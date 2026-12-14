@@ -13,6 +13,7 @@ public static class Migrations
     [
         "exhibitions", "tickets", "list_versions", "imports", "events", "event_conflicts", "edge_streams",
         "decisions", "ticket_state_view", "audit_log", "exhibition_authority", "authority_log", "review_items",
+        "integration_requests", "accept_counters", "edge_list_status", "webhook_endpoints", "webhook_deliveries",
     ];
 
     private static readonly (int Version, string Name, string Sql)[] All =
@@ -217,6 +218,105 @@ public static class Migrations
                 resolved_by text,
                 UNIQUE(exhibition_id, kind, ref),
                 FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+            """),
+        (3, "integration-api-webhooks", """
+            -- Kayıt firması entegrasyon kimlikleri (dizin: kimlik çözümü firma bağlamından önce yapılır).
+            CREATE TABLE integration_clients(
+                client_id text PRIMARY KEY,
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                name text NOT NULL,
+                exhibitions text[],
+                created_at timestamptz NOT NULL DEFAULT now(),
+                created_by text,
+                disabled_at timestamptz);
+            CREATE TABLE integration_keys(
+                key_id text PRIMARY KEY,
+                client_id text NOT NULL REFERENCES integration_clients(client_id),
+                key_hash text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                last_used_at timestamptz,
+                revoked_at timestamptz);
+            -- Tekrar penceresi: aynı istek anahtarı aynı sonucu döndürür, farklı içerik çakışmadır.
+            CREATE TABLE integration_requests(
+                tenant_id text NOT NULL,
+                client_id text NOT NULL,
+                idempotency_key text NOT NULL,
+                request_hash text NOT NULL,
+                status_code int NOT NULL,
+                response text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY(client_id, idempotency_key));
+            CREATE INDEX ix_integration_requests_created ON integration_requests(created_at);
+
+            -- API biletleri kaynağa (entegrasyon istemcisi) bağlıdır; dış anahtar kaynak içinde tekildir.
+            ALTER TABLE tickets ADD COLUMN source_ref text, ADD COLUMN source_revision bigint;
+            DROP INDEX ux_tickets_ref;
+            CREATE UNIQUE INDEX ux_tickets_ref ON tickets(exhibition_id, external_ref) WHERE external_ref IS NOT NULL AND source <> 'Api';
+            CREATE UNIQUE INDEX ux_tickets_source_ref ON tickets(exhibition_id, source_ref, external_ref) WHERE source = 'Api';
+
+            -- Ertelenmiş yayın: API değişiklikleri birikir, yayımlayıcı kısa aralıkla tek sürüm üretir.
+            ALTER TABLE exhibition_directory ADD COLUMN publish_requested_at timestamptz;
+
+            -- Geçişleri çekmek için kabul sırası. Sayaç satırı kilidi kabul sırasını işlem bitiş sırasına eşitler,
+            -- böylece devam konumu geç işlenen bir olayı atlamaz (Master 13.3).
+            CREATE TABLE accept_counters(
+                tenant_id text PRIMARY KEY,
+                last_seq bigint NOT NULL DEFAULT 0);
+            ALTER TABLE events ADD COLUMN accept_seq bigint;
+            INSERT INTO accept_counters(tenant_id, last_seq)
+                SELECT tenant_id, count(*) FROM events GROUP BY tenant_id;
+            UPDATE events e SET accept_seq = o.n
+                FROM (SELECT tenant_id, event_id, row_number() OVER (PARTITION BY tenant_id ORDER BY received_at, edge_id, epoch, seq) AS n FROM events) o
+                WHERE e.tenant_id = o.tenant_id AND e.event_id = o.event_id;
+            CREATE UNIQUE INDEX ux_events_accept ON events(tenant_id, accept_seq);
+            CREATE INDEX ix_events_exhibition_accept ON events(exhibition_id, accept_seq);
+
+            -- Dağıtım durumu: Edge'in indirdiği ve uyguladığı sürüm (Master 13.1 adım 6).
+            CREATE TABLE edge_list_status(
+                tenant_id text NOT NULL,
+                edge_id text NOT NULL,
+                exhibition_id text NOT NULL,
+                applied_version bigint NOT NULL,
+                downloaded_version bigint NOT NULL,
+                last_contact timestamptz NOT NULL,
+                PRIMARY KEY(edge_id, exhibition_id),
+                FOREIGN KEY (tenant_id, exhibition_id) REFERENCES exhibitions(tenant_id, exhibition_id));
+
+            -- İmzalı dış bildirimler (Master 13.3 Webhook). Gizli anahtar şifreli saklanır.
+            CREATE TABLE webhook_endpoints(
+                endpoint_id uuid PRIMARY KEY,
+                tenant_id text NOT NULL REFERENCES tenants(tenant_id),
+                url text NOT NULL,
+                categories text[] NOT NULL,
+                exhibitions text[],
+                secret text NOT NULL,
+                secret_version int NOT NULL,
+                previous_secret text,
+                previous_valid_until timestamptz,
+                enabled boolean NOT NULL DEFAULT true,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                created_by text);
+            CREATE TABLE webhook_deliveries(
+                delivery_id uuid PRIMARY KEY,
+                tenant_id text NOT NULL,
+                endpoint_id uuid NOT NULL REFERENCES webhook_endpoints(endpoint_id) ON DELETE CASCADE,
+                event_id uuid NOT NULL,
+                category text NOT NULL,
+                exhibition_id text,
+                payload text NOT NULL,
+                status text NOT NULL,
+                attempts int NOT NULL DEFAULT 0,
+                next_attempt_at timestamptz NOT NULL,
+                last_attempt_at timestamptz,
+                last_status_code int,
+                last_error text,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                delivered_at timestamptz);
+            CREATE INDEX ix_webhook_due ON webhook_deliveries(tenant_id, status, next_attempt_at);
+            -- Dizin: hangi firmanın teslim edilecek bildirimi var (gönderici firma bağlamını buradan seçer).
+            CREATE TABLE webhook_due(
+                tenant_id text PRIMARY KEY REFERENCES tenants(tenant_id),
+                next_at timestamptz NOT NULL);
             """),
     ];
 

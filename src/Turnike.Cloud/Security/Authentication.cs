@@ -16,6 +16,7 @@ public static class TurnikeClaims
     public const string Edge = "tk:edge";
     public const string UserId = "tk:uid";
     public const string Method = "tk:method";
+    public const string Client = "tk:client";
 
     public const string KindUser = "user";
     public const string KindService = "service";
@@ -29,6 +30,7 @@ public static class Schemes
     public const string Session = "Session";
     public const string AdminKey = "AdminKey";
     public const string EdgeKey = "EdgeKey";
+    public const string IntegrationKey = "IntegrationKey";
     public const string Certificate = CertificateAuthenticationDefaults.AuthenticationScheme;
 }
 
@@ -40,6 +42,7 @@ public static class Policies
     public const string Viewer = "viewer";
     public const string Edge = "edge";
     public const string AnyUser = "any_user";
+    public const string Integration = "integration";
 }
 
 /// <summary>Doğrulanmış çağıranın özeti. Firma her zaman kimlikten gelir, istek gövdesinden değil (Master 12.1).</summary>
@@ -99,6 +102,11 @@ public static class AuthSetup
                     return Schemes.Session;
                 }
 
+                if (h.ContainsKey(IntegrationKeyHandler.Header))
+                {
+                    return Schemes.IntegrationKey;
+                }
+
                 if (h.ContainsKey("X-Admin-Key"))
                 {
                     return Schemes.AdminKey;
@@ -113,7 +121,8 @@ public static class AuthSetup
             })
             .AddScheme<AuthenticationSchemeOptions, SessionHandler>(Schemes.Session, null)
             .AddScheme<AuthenticationSchemeOptions, AdminKeyHandler>(Schemes.AdminKey, null)
-            .AddScheme<AuthenticationSchemeOptions, EdgeKeyHandler>(Schemes.EdgeKey, null);
+            .AddScheme<AuthenticationSchemeOptions, EdgeKeyHandler>(Schemes.EdgeKey, null)
+            .AddScheme<AuthenticationSchemeOptions, IntegrationKeyHandler>(Schemes.IntegrationKey, null);
 
         if (deviceCa is not null)
         {
@@ -165,6 +174,9 @@ public static class AuthSetup
                     && Roles.AtLeast(ctx.User.FindFirstValue(ClaimTypes.Role), role)));
             }
 
+            // Kayıt firması: yalnız entegrasyon API'si; panel uçlarına, kapıya ve Edge yoluna erişemez (Master 12.1 tablosu).
+            a.AddPolicy(Policies.Integration, p => p.AddAuthenticationSchemes(Schemes.Turnike)
+                .RequireClaim(TurnikeClaims.Kind, TurnikeClaims.KindIntegration));
             a.AddPolicy(Policies.AnyUser, p => p.AddAuthenticationSchemes(Schemes.Turnike)
                 .RequireClaim(TurnikeClaims.Kind, TurnikeClaims.KindUser));
         });
@@ -263,5 +275,40 @@ public sealed class EdgeKeyHandler(IOptionsMonitor<AuthenticationSchemeOptions> 
         return edge is null
             ? AuthenticateResult.Fail("Geçersiz Edge anahtarı.")
             : AuthenticateResult.Success(new AuthenticationTicket(AuthSetup.EdgePrincipal(edge, Scheme.Name), Scheme.Name));
+    }
+}
+
+/// <summary>Kayıt firması anahtarı: <c>X-Integration-Key: tki_...</c>.</summary>
+public sealed class IntegrationKeyHandler(IOptionsMonitor<AuthenticationSchemeOptions> o, ILoggerFactory l, UrlEncoder e,
+    Integration.IntegrationStore integrations)
+    : AuthenticationHandler<AuthenticationSchemeOptions>(o, l, e)
+{
+    public const string Header = "X-Integration-Key";
+
+    protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
+        var who = await integrations.FindByKeyAsync(Request.Headers[Header].ToString(), Context.RequestAborted);
+        if (who is null)
+        {
+            return AuthenticateResult.Fail("Geçersiz entegrasyon anahtarı.");
+        }
+
+        var claims = new List<Claim>
+        {
+            new(TurnikeClaims.Kind, TurnikeClaims.KindIntegration),
+            new(TurnikeClaims.Client, who.ClientId),
+            new(TurnikeClaims.Tenant, who.TenantId),
+            new(ClaimTypes.Name, "integration:" + who.ClientId),
+            new("tk:key", who.KeyId),
+        };
+        claims.AddRange((who.Exhibitions ?? ["*"]).Select(x => new Claim("tk:exhibition", x)));
+        return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name));
+    }
+
+    public static Integration.IntegrationIdentity Identity(ClaimsPrincipal p)
+    {
+        var ex = p.FindAll("tk:exhibition").Select(c => c.Value).ToList();
+        return new Integration.IntegrationIdentity(p.FindFirstValue(TurnikeClaims.Client)!, p.FindFirstValue(TurnikeClaims.Tenant)!,
+            p.FindFirstValue("tk:key")!, ex.Contains("*") ? null : ex);
     }
 }

@@ -59,11 +59,10 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 5. **Sensörsüz hatta "uygulanmadı" bildirimi reddedilir (409).** Önceki durumu güvenle geri kurmak için ek veri
    gerekir; görevli düzeltmesi ayrı iş.
 6. **Yeniden açılışta bütün bekleyen izinler hemen belirsiz.** Master 8.4 "eski monoton değerle karar alınmaz".
-7. **Cihaz kimliği**: mTLS yerine Edge başına API anahtarı; bulutta RLS yok, sorgular firma kimliğiyle süzülüyor.
-   V0.4'e bırakıldı. Yerel API HTTP (HTTPS sertifikası saha kurulumunda).
+7. ~~**Cihaz kimliği**: mTLS yerine Edge başına API anahtarı; bulutta RLS yok.~~ Tur 2'de çözüldü (aşağıda).
 8. **Ham QR günlüğe yazılmaz**, bilinmeyen kodlarda 16 hanelik SHA-256 öneki taşınır. Kısa kodlar için anahtarlı
    özet gerekir (Master 7.2), yapılmadı.
-9. **Excel (.xlsx) doğrudan okunmuyor**, yalnız CSV. Excel'den "CSV UTF-8" olarak kaydedilmeli, kod sütunu metin.
+9. ~~**Excel (.xlsx) doğrudan okunmuyor.**~~ Tur 2'de çözüldü.
 10. **SignalR yok**, panel durum ucunu 2 saniyede bir sorgular. Master K06 SignalR'ı canlı bildirim için öngörüyor; kalıcı
     aktarım zaten HTTPS.
 11. Varsayılan dal `master` (repo boştu, ilk commit README ile açıldı).
@@ -82,3 +81,54 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
 2. Güç kesintisi testi gerçek cihazda (mini PC veya hedef dizüstü), 10.000 biletle açılış süresi.
 3. Soğuk yedek devri için yetki dönemi artırma prosedürü ve testi (T19).
 4. mTLS + RLS (V0.4), xlsx okuma, anahtarlı kod özeti.
+
+## 2026-12-14 · Tur 2: güvenlik, devralma, paketleme, kayıt entegrasyonu
+
+### Yapılanlar
+
+- **Güvenlik (Master 12)**: PostgreSQL satır düzeyi güvenlik, `ENABLE + FORCE` (tablo sahibi de tabi), her işlemde
+  `set_config('turnike.tenant_id', ..., true)`. Uygulama ayrı, en az yetkili rolle bağlanır; süper kullanıcı,
+  BYPASSRLS veya tablo sahibi rolle açılış reddedilir. Sıralı şema göçleri (danışma kilidi). Panel girişi
+  (PBKDF2-SHA256 600k, kilitleme, IP başına sınır, oturum boşta/mutlak süre, çıkış ve parola değişiminde oturum iptali),
+  roller platform_admin > tenant_admin > operator > viewer, denetim kaydı. Edge cihaz kimliği mTLS: kendi kök
+  sertifikamız, parmak izi kaydı, iptal; sunucu sertifikası sabitleme. Edge yerel girişi ve rolleri.
+- **Yedek ve devralma (Master 15.3)**: SQLite çevrimiçi yedeği ayrı okuma bağlantısıyla, `quick_check` sonrası başarı,
+  isteğe bağlı AES-256-GCM parçalı şifreleme, manifest + SHA-256, saklama sayısı. `turnike-tool backup restore`
+  soğuk yedeğe yeni kimlik ve daha yüksek dönemle geri yükler (eski kutunun ayrıldığı onaylanmadan çalışmaz).
+  **Yetki dönemi**: etkinlik başına en yüksek dönem kazanır; geride kalan kutu girişleri reddeder (çıkış açık),
+  kiosk kapanır, hazır değildir. Devir öncesi olayları yeni sahip özgün kimlikleriyle iletir; devirden sonra eski
+  dönemde verilmiş karar inceleme kuyruğuna düşer. Devralma boşluğu onaylanana kadar Block kuralı uyarıya iner.
+- **Paketleme (Master 6.3, 14.3)**: systemd birimleri (`Type=notify`, karar kilidine bağlı bekçi, sertleştirme),
+  `install.sh` (özet doğrulama, yükseltme öncesi veritabanı kopyası, geri dönüş), Windows `install.ps1` (sanal servis
+  hesabı, gecikmeli başlatma, çökmede yeniden başlatma, ACL, yalnız özel ağ için güvenlik duvarı), kendi içinde .NET
+  taşıyan paketler (`deploy/publish.sh`, linux-x64/arm64, win-x64, SHA256SUMS, SSH imzası). Ayrıntı: PACKAGING.md.
+  Edge örnek/kısa anahtarla ve düz parola özetiyle **başlamaz**.
+- **xlsx içe aktarma (Master 13.1)**: CSV ile aynı doğrulama (`TicketTable`). Formül çalıştırılmaz (kayıtlı değer +
+  uyarı, değer yoksa hata), makro yok sayılır, sayıya dönmüş kod: hücre biçimi "000000" ise görünen haliyle, değilse
+  uyarıyla, ondalık/15+ hane hata. Tarih hücreleri (1900 ve 1904 sistemleri) ISO güne çevrilir. İlk görünür sayfa,
+  Excel satır numarasıyla hata. Biçim içerikten tanınır; UTF-8 olmayan CSV Windows-1254 olarak okunup uyarılır.
+- **Kayıt firması API'si ve webhook (Master 13.3)**: sözleşme INTEGRATION-API.md'de. İstemci anahtarı (yalnız özet
+  saklanır, yenileme, iptal, kapsam), `Idempotency-Key` (aynı istek aynı yanıt, farklı içerik 409), kaynak revizyonu
+  (stale / unchanged / conflict), açık iptal ve geri alma, toplu işlem, kaynak sınırı (dosya/kiosk biletlerine
+  dokunmaz). Ertelenmiş tek sürüm yayını. Dağıtım durumu (yayımlanan / Edge'in indirdiği / uyguladığı). Bilet durumu
+  veri yaşıyla. Geçişleri kabul sırasıyla çekme: sıra sayacı işlem sonunda kilitlenir, böylece devam konumu geç
+  işlenen olayı atlamaz; eksik akışlar raporlanır. Webhook: işlemsel giden kutusu, HMAC-SHA256 imza (zaman bağlı,
+  anahtar yenilemede çift imza), artan aralıkla tekrar, kalıcı hata/ölü durumları, yeniden teslim, gizli anahtar
+  veritabanında şifreli, SSRF koruması (bağlantı anında adres denetimi), saklama temizliği.
+
+### Belgelerden sapmalar (Tur 2)
+
+1. **Edge API anahtarı geliştirmede hâlâ var** (`Cloud:AllowEdgeApiKeys`), üretim örneğinde kapalı. Sahada mTLS.
+2. **Ters vekil arkasında mTLS** için `Cloud:Mtls:ForwardedHeader` var ama yalnız birim testle sınandı.
+3. **Webhook teslim sırası garanti değil.** Sıra gereken tüketici `passes` ucunu kullanır (Master'ın "veri çekerek
+   eksik tamamlama" yolu).
+4. **İleri tarihli iptal yok**; `effectiveAt` gelecekteyse 400.
+5. **API değişiklikleri ~2 sn gecikmeyle** yayımlanır (her kayıtta 10.000 biletlik tam liste üretmemek için).
+6. **Geçiş olaylarının kabul sırası** firma başına tek sayaç satırıyla verilir; aynı firmanın eşzamanlı veri kabulleri
+   yalnız son adımda (sayaç güncellemesi → commit) sıralanır.
+
+### Doğrulanmayanlar (Tur 2)
+
+- Gerçek systemd altında `install.sh`, gerçek Windows'ta servis kurulumu, ARM paketinin gerçek cihazda çalışması.
+- Gerçek bir kayıt firmasının sistemiyle uçtan uca deneme ve sağlayıcıya özgü alan eşleme.
+- İnternete açık bulutta webhook SSRF korumasının gerçek DNS ile davranışı (testler döngü adresiyle, koruma kapalı).

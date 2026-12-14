@@ -153,7 +153,9 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         }
 
         var existing = await LoadTicketsAsync(conn, tx, exhibitionId, ct);
-        var byRef = existing.Values.Where(t => t.ExternalRef is not null).ToDictionary(t => t.ExternalRef!, StringComparer.Ordinal);
+        // Dosya yalnız kendi kaynağının (liste) biletlerini günceller; API ve kiosk kayıtları korunur (Master 13.1 adım 5).
+        var byRef = existing.Values.Where(t => t.ExternalRef is not null && t.Source == nameof(TicketSource.List))
+            .ToDictionary(t => t.ExternalRef!, StringComparer.Ordinal);
         var issues = preview.Issues.ToList();
         var final = new Dictionary<string, CloudTicket>(existing, StringComparer.Ordinal);
         var changed = new List<CloudTicket>();
@@ -224,7 +226,7 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         {
             version = await NextVersionAsync(conn, tx, exhibitionId, ct);
             await UpsertTicketsAsync(conn, tx, tenantId, exhibitionId, changed, version.Value, ct);
-            await PublishAsync(conn, tx, tenantId, exhibitionId, version.Value, preview.Format, ct);
+            await PublishAsync(conn, tx, tenantId, exhibitionId, version.Value, preview.Format, time.GetUtcNow(), ct);
         }
 
         var result = new ImportResult(true, false, version, preview.DataLines, added, updated, unchanged, missing.Count, revokedMissing, issues);
@@ -257,27 +259,49 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
 
         var version = await NextVersionAsync(conn, tx, exhibitionId, ct);
         await UpsertTicketsAsync(conn, tx, tenantId, exhibitionId, [t with { Status = nameof(TicketStatus.Revoked) }], version, ct);
-        await PublishAsync(conn, tx, tenantId, exhibitionId, version, "revoke", ct);
+        await PublishAsync(conn, tx, tenantId, exhibitionId, version, "revoke", time.GetUtcNow(), ct);
+        await Integration.WebhookOutbox.EnqueueOnceAsync(conn, tx, tenantId, "ticket.revoked", exhibitionId,
+            new { ticketId, externalRef = t.ExternalRef, source = t.Source, version }, time.GetUtcNow(), ct);
         await tx.CommitAsync(ct);
         return version;
     }
 
-    /// <summary>Edge için son yayımlanmış tam liste. <paramref name="known"/> aynıysa null (304).</summary>
-    public async Task<string?> GetSnapshotAsync(string tenantId, string exhibitionId, long known, CancellationToken ct)
+    /// <summary>
+    /// Edge için son yayımlanmış tam liste. <paramref name="known"/> aynıysa null (304). Edge'in bildirdiği sürüm
+    /// uyguladığı sürümdür; dağıtım durumu (yayımlanan / indirilen / uygulanan) buradan izlenir (Master 13.1 adım 6).
+    /// </summary>
+    public async Task<string?> GetSnapshotAsync(string tenantId, string exhibitionId, long known, CancellationToken ct, string? edgeId = null)
     {
         await using var t = await db.BeginAsync(tenantId, ct);
-        await using var cmd = t.Command("""
+        long version;
+        string snapshot;
+        await using (var cmd = t.Command("""
             SELECT version, snapshot FROM list_versions
             WHERE exhibition_id = $1 AND tenant_id = $2
             ORDER BY version DESC LIMIT 1
-            """, exhibitionId, tenantId);
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct))
+            """, exhibitionId, tenantId))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
         {
-            throw new CloudRequestException(404, "Yayımlanmış liste yok.");
+            if (!await r.ReadAsync(ct))
+            {
+                throw new CloudRequestException(404, "Yayımlanmış liste yok.");
+            }
+
+            (version, snapshot) = (r.GetInt64(0), r.GetString(1));
         }
 
-        return r.GetInt64(0) == known ? null : r.GetString(1);
+        if (edgeId is not null)
+        {
+            await t.ExecAsync("""
+                INSERT INTO edge_list_status(tenant_id, edge_id, exhibition_id, applied_version, downloaded_version, last_contact)
+                VALUES($1,$2,$3,$4,$5,$6)
+                ON CONFLICT(edge_id, exhibition_id) DO UPDATE SET applied_version=excluded.applied_version,
+                    downloaded_version=excluded.downloaded_version, last_contact=excluded.last_contact
+                """, ct, tenantId, edgeId, exhibitionId, Math.Max(known, 0), version, time.GetUtcNow());
+            await t.CommitAsync(ct);
+        }
+
+        return version == known ? null : snapshot;
     }
 
     // ------------------------------------------------------------ Olay kabulü
@@ -301,6 +325,8 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         var publishFor = new HashSet<string>(StringComparer.Ordinal);
         var streams = new HashSet<(string EdgeId, int Epoch)>();
         var histories = new Dictionary<string, SortedList<int, (string EdgeId, DateTimeOffset Since)>>(StringComparer.Ordinal);
+        var outbox = await Integration.WebhookOutbox.LoadAsync(conn, tx, edge.TenantId, ct);
+        var accepted = new List<string>();
 
         async Task<SortedList<int, (string EdgeId, DateTimeOffset Since)>> History(string exhibitionId)
         {
@@ -359,11 +385,20 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
                     {
                         publishFor.Add(e.ExhibitionId);
                     }
+
+                    if (!outbox.IsEmpty)
+                    {
+                        await EnqueueEventWebhookAsync(outbox, conn, tx, e, ct);
+                    }
                 }
 
                 results.Add(new IngestItemResult(e.EventId, e.Seq, status, null));
                 await using var rel = new NpgsqlCommand("RELEASE SAVEPOINT ev", conn, tx);
                 await rel.ExecuteNonQueryAsync(ct);
+                if (status == IngestStatus.Accepted)
+                {
+                    accepted.Add(e.EventId);
+                }
             }
             catch (Exception ex) when (ex is PostgresException or JsonException or FormatException or KeyNotFoundException)
             {
@@ -378,7 +413,7 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         {
             await LockExhibitionAsync(conn, tx, ex, ct);
             var v = await NextVersionAsync(conn, tx, ex, ct);
-            await PublishAsync(conn, tx, edge.TenantId, ex, v, "kiosk", ct);
+            await PublishAsync(conn, tx, edge.TenantId, ex, v, "kiosk", time.GetUtcNow(), ct);
         }
 
         long contiguous = 0;
@@ -388,8 +423,89 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
             contiguous = await AdvanceStreamAsync(conn, tx, edge.TenantId, streamEdge, epoch, ct);
         }
 
+        // Kabul sırası en sonda, sayaç satırı kilitlenerek verilir: sıra işlem bitiş sırasıyla aynıdır, böylece
+        // geçişleri çeken istemcinin devam konumu sonradan işlenen bir olayı atlamaz (Master 13.3).
+        if (accepted.Count > 0)
+        {
+            await AssignAcceptOrderAsync(conn, tx, edge.TenantId, accepted, ct);
+        }
+
         await tx.CommitAsync(ct);
         return new IngestResponse(results, contiguous);
+    }
+
+    private static async Task AssignAcceptOrderAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, List<string> eventIds, CancellationToken ct)
+    {
+        long last;
+        await using (var counter = new NpgsqlCommand("""
+            INSERT INTO accept_counters(tenant_id, last_seq) VALUES($1,$2)
+            ON CONFLICT(tenant_id) DO UPDATE SET last_seq = accept_counters.last_seq + excluded.last_seq
+            RETURNING last_seq
+            """, conn, tx))
+        {
+            counter.Parameters.AddWithValue(tenantId);
+            counter.Parameters.AddWithValue((long)eventIds.Count);
+            last = (long)(await counter.ExecuteScalarAsync(ct))!;
+        }
+
+        await using var set = new NpgsqlCommand("""
+            UPDATE events e SET accept_seq = $2 + o.ord
+            FROM unnest($3::text[]) WITH ORDINALITY AS o(id, ord)
+            WHERE e.tenant_id = $1 AND e.event_id = o.id
+            """, conn, tx);
+        set.Parameters.AddWithValue(tenantId);
+        set.Parameters.AddWithValue(last - eventIds.Count);
+        set.Parameters.AddWithValue(eventIds.ToArray());
+        await set.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Kabul edilen saha olayından dış bildirim: geçiş kararı, fiziksel geçiş ve kioskta üretilen bilet.</summary>
+    private static async Task EnqueueEventWebhookAsync(Integration.WebhookOutbox outbox, NpgsqlConnection conn, NpgsqlTransaction tx, EdgeEventDto e,
+        CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(e.Payload);
+        var p = doc.RootElement;
+        string? Str(string name) => p.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        async Task<string?> ExternalRef(string? ticketId)
+        {
+            if (ticketId is null)
+            {
+                return null;
+            }
+
+            await using var q = new NpgsqlCommand("SELECT external_ref FROM tickets WHERE exhibition_id=$1 AND ticket_id=$2", conn, tx);
+            q.Parameters.AddWithValue(e.ExhibitionId);
+            q.Parameters.AddWithValue(ticketId);
+            return await q.ExecuteScalarAsync(ct) as string;
+        }
+
+        switch (e.Type)
+        {
+            case EventTypes.Decision:
+                await outbox.EnqueueAsync(conn, tx, "pass.decision", e.ExhibitionId, new
+                {
+                    eventId = e.EventId, edgeId = e.EdgeId, laneId = Str("laneId"), direction = Str("direction"), ticketId = Str("ticketId"),
+                    externalRef = await ExternalRef(Str("ticketId")), outcome = Str("outcome"), reason = Str("reason"), occurredAt = e.OccurredAt,
+                }, e.OccurredAt, ct);
+                break;
+            case EventTypes.Passage:
+                await outbox.EnqueueAsync(conn, tx, "pass.passage", e.ExhibitionId, new
+                {
+                    eventId = e.EventId, edgeId = e.EdgeId, laneId = Str("laneId"), direction = Str("direction"), ticketId = Str("ticketId"),
+                    externalRef = await ExternalRef(Str("ticketId")), result = Str("result"), occurredAt = e.OccurredAt,
+                }, e.OccurredAt, ct);
+                break;
+            case EventTypes.TicketIssued:
+                var t = p.GetProperty("ticket").Deserialize<TicketDto>(Json.Options)!;
+                // Kod yalnız kioskta üretilen bilet için kayıt firmasına iletilir (eşleme ve baskı için gerekli).
+                await outbox.EnqueueAsync(conn, tx, "ticket.issued", e.ExhibitionId, new
+                {
+                    eventId = e.EventId, edgeId = e.EdgeId, ticketId = t.TicketId, code = t.Code, validDays = t.ValidDays, gateGroups = t.GateGroups,
+                    source = t.Source, occurredAt = e.OccurredAt,
+                }, e.OccurredAt, ct);
+                break;
+        }
     }
 
     private async Task<string> InsertEventAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, EdgeEventDto e, CancellationToken ct)
@@ -757,7 +873,7 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
 
     // ------------------------------------------------------------ Yardımcılar
 
-    private static async Task LockExhibitionAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string exhibitionId, CancellationToken ct)
+    internal static async Task LockExhibitionAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string exhibitionId, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("SELECT 1 FROM exhibitions WHERE exhibition_id=$1 FOR UPDATE", conn, tx);
         cmd.Parameters.AddWithValue(exhibitionId);
@@ -781,41 +897,43 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         return set;
     }
 
-    private static async Task<Dictionary<string, CloudTicket>> LoadTicketsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string exhibitionId, CancellationToken ct)
+    internal static async Task<Dictionary<string, CloudTicket>> LoadTicketsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string exhibitionId, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT ticket_id, external_ref, code, status, valid_days, gate_groups, source FROM tickets WHERE exhibition_id=$1", conn, tx);
+            "SELECT ticket_id, external_ref, code, status, valid_days, gate_groups, source, source_ref, source_revision FROM tickets WHERE exhibition_id=$1", conn, tx);
         cmd.Parameters.AddWithValue(exhibitionId);
         var map = new Dictionary<string, CloudTicket>(StringComparer.Ordinal);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
             var t = new CloudTicket(r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.GetString(2), r.GetString(3),
-                r.GetFieldValue<string[]>(4), r.GetFieldValue<string[]>(5), r.GetString(6));
+                r.GetFieldValue<string[]>(4), r.GetFieldValue<string[]>(5), r.GetString(6),
+                r.IsDBNull(7) ? null : r.GetString(7), r.IsDBNull(8) ? null : r.GetInt64(8));
             map[t.TicketId] = t;
         }
 
         return map;
     }
 
-    private static async Task<long> NextVersionAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string exhibitionId, CancellationToken ct)
+    internal static async Task<long> NextVersionAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string exhibitionId, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("SELECT COALESCE(MAX(version),0)+1 FROM list_versions WHERE exhibition_id=$1", conn, tx);
         cmd.Parameters.AddWithValue(exhibitionId);
         return (long)(await cmd.ExecuteScalarAsync(ct))!;
     }
 
-    private static async Task UpsertTicketsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, string exhibitionId, List<CloudTicket> tickets, long version, CancellationToken ct)
+    internal static async Task UpsertTicketsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, string exhibitionId, List<CloudTicket> tickets, long version, CancellationToken ct)
     {
         // Kod tekilliği işlem sonunda denetlenir (DEFERRABLE); kod takası ara adımda çakışma sayılmaz.
         var batch = new NpgsqlBatch(conn, tx);
         foreach (var t in tickets)
         {
             var c = new NpgsqlBatchCommand("""
-                INSERT INTO tickets(tenant_id, exhibition_id, ticket_id, external_ref, code, status, valid_days, gate_groups, source, updated_version)
-                VALUES($10,$1,$2,$3,$4,$5,$6,$7,$8,$9)
+                INSERT INTO tickets(tenant_id, exhibition_id, ticket_id, external_ref, code, status, valid_days, gate_groups, source, updated_version,
+                    source_ref, source_revision)
+                VALUES($10,$1,$2,$3,$4,$5,$6,$7,$8,$9,$11,$12)
                 ON CONFLICT(exhibition_id, ticket_id) DO UPDATE SET code=excluded.code, status=excluded.status, valid_days=excluded.valid_days,
-                    gate_groups=excluded.gate_groups, updated_version=excluded.updated_version
+                    gate_groups=excluded.gate_groups, updated_version=excluded.updated_version, source_revision=excluded.source_revision
                 """);
             c.Parameters.AddWithValue(exhibitionId);
             c.Parameters.AddWithValue(t.TicketId);
@@ -827,6 +945,8 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
             c.Parameters.AddWithValue(t.Source);
             c.Parameters.AddWithValue(version);
             c.Parameters.AddWithValue(tenantId);
+            c.Parameters.AddWithValue((object?)t.SourceRef ?? DBNull.Value);
+            c.Parameters.AddWithValue((object?)t.SourceRevision ?? DBNull.Value);
             batch.BatchCommands.Add(c);
             if (batch.BatchCommands.Count >= 1000)
             {
@@ -845,7 +965,8 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
     }
 
     /// <summary>Etkinliğin bütün biletlerinden değişmez bir tam liste anlık görüntüsü üretir ve saklar.</summary>
-    private static async Task PublishAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, string exhibitionId, long version, string origin, CancellationToken ct)
+    internal static async Task PublishAsync(NpgsqlConnection conn, NpgsqlTransaction tx, string tenantId, string exhibitionId, long version, string origin,
+        DateTimeOffset now, CancellationToken ct)
     {
         PolicyDto policy;
         await using (var ex = new NpgsqlCommand(
@@ -878,6 +999,16 @@ public sealed class CloudStore(CloudDb db, TimeProvider time)
         ins.Parameters.AddWithValue(Json.Serialize(snapshot));
         ins.Parameters.AddWithValue(tenantId);
         await ins.ExecuteNonQueryAsync(ct);
+
+        // Bu yayın, bekleyen API değişikliklerini de içerir (anlık görüntü bütün biletlerden üretilir).
+        await using (var clear = new NpgsqlCommand("UPDATE exhibition_directory SET publish_requested_at=NULL WHERE exhibition_id=$1", conn, tx))
+        {
+            clear.Parameters.AddWithValue(exhibitionId);
+            await clear.ExecuteNonQueryAsync(ct);
+        }
+
+        await Integration.WebhookOutbox.EnqueueOnceAsync(conn, tx, tenantId, "list.published", exhibitionId,
+            new { version, digest, ticketCount = tickets.Count, origin }, now, ct);
     }
 
     private static void Require(bool condition, string message)
@@ -896,7 +1027,9 @@ public sealed record CloudTicket(
     string Status,
     string[] ValidDays,
     string[] GateGroups,
-    string Source)
+    string Source,
+    string? SourceRef = null,
+    long? SourceRevision = null)
 {
     public bool SameContent(CloudTicket o) =>
         Code == o.Code && Status == o.Status && Source == o.Source
