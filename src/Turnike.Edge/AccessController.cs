@@ -290,7 +290,12 @@ public sealed class AccessController
                 if (expired)
                 {
                     b.GrantStatus(before.Pending!.GrantId, GrantStatus.Expired);
-                    b.Outbox(Event(EventTypes.GrantExpired, now, new { grantId = before.Pending.GrantId, ticketId = ticket!.TicketId }));
+                    b.Outbox(Event(EventTypes.GrantExpired, now, new
+                    {
+                        grantId = before.Pending.GrantId,
+                        ticketId = ticket!.TicketId,
+                        state = TicketStateDto.From(DecisionEngine.Expire(before, now)),
+                    }));
                 }
 
                 if (supersededGrant is not null)
@@ -361,7 +366,14 @@ public sealed class AccessController
                 if (grant is not null)
                 {
                     b.GrantStatus(grant.GrantId, GrantStatus.Undelivered);
-                    b.Outbox(Event(EventTypes.GrantCancelled, now, new { grantId = grant.GrantId, ticketId = grant.TicketId, cause = "deadline_exceeded" }));
+                    b.Outbox(Event(EventTypes.GrantCancelled, now, new
+                    {
+                        grantId = grant.GrantId,
+                        ticketId = grant.TicketId,
+                        attemptId = original.AttemptId,
+                        cause = "deadline_exceeded",
+                        state = undone is null ? null : TicketStateDto.From(undone),
+                    }));
                 }
 
                 if (undone is not null)
@@ -482,9 +494,7 @@ public sealed class AccessController
                     grantId = grant.GrantId,
                     ticketId = grant.TicketId,
                     result = result.ToString(),
-                    presence = next.Presence,
-                    evidence = next.Evidence,
-                    revision = next.Revision,
+                    state = TicketStateDto.From(next),
                 }));
             });
 
@@ -538,7 +548,7 @@ public sealed class AccessController
                     b.State(grant.TicketId, next);
                 }
 
-                b.Outbox(Event(EventTypes.GrantCancelled, now, new { grantId, ticketId = grant.TicketId, cause = "not_applied" }));
+                b.Outbox(Event(EventTypes.GrantCancelled, now, new { grantId, ticketId = grant.TicketId, cause = "not_applied", state = TicketStateDto.From(next) }));
             });
             _states[grant.TicketId] = next;
             _openGrants.Remove(grantId);
@@ -603,7 +613,7 @@ public sealed class AccessController
                         b.State(g.TicketId, s);
                     }
 
-                    b.Outbox(Event(EventTypes.GrantExpired, now, new { grantId = g.GrantId, ticketId = g.TicketId, onRestart }));
+                    b.Outbox(Event(EventTypes.GrantExpired, now, new { grantId = g.GrantId, ticketId = g.TicketId, onRestart, state = TicketStateDto.From(s) }));
                 }
             });
         }
@@ -1064,9 +1074,7 @@ public sealed class AccessController
             grantId = d.Grant?.GrantId,
             awaitsSensor = d.Grant?.AwaitsSensor ?? false,
             listVersion = _listVersion,
-            presence = d.NewState?.Presence,
-            evidence = d.NewState?.Evidence,
-            revision = d.NewState?.Revision,
+            state = ticket is null || d.NewState is null ? null : TicketStateDto.From(d.NewState),
         });
 
     private void Count(Outcome o, Reason r)
