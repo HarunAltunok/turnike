@@ -52,6 +52,15 @@ public static class Cli
                   [--code-id <kimlik>] [--day YYYY-AA-GG ...] [--group <kapı-grubu> ...] [--hours 24]
               İmzalı QR (Master 12.4) üretir ve yazdırır. Saha denemesi ve bağımsız üretici içindir; kişisel veri koymaz.
 
+          shadow replay --legacy <eski.csv> --tickets <liste.csv|xlsx> --lane <hat>=<grup>:<entry|exit> [--lane ...]
+                        --days 2026-12-15,2026-12-16 [--tz Europe/Istanbul] [--reentry Off|Warn|Block] [--map "Kapı 1=G1" ...]
+                        [--out rapor.md] [--json rapor.json]
+              Geriye dönük tekrar (Master 19.1, 19.2): eski sistemin denemelerini bizim çekirdekten geçirir, karar farkı raporu yazar.
+
+          shadow compare --legacy <eski.csv> --edge-db <golge-edge.db> [--tz Europe/Istanbul] [--window-ms 3000]
+                         [--map "Kapı 1=G1" ...] [--out rapor.md] [--json rapor.json]
+              Canlı gölge: gölge kutusunun kayıtlarını eski sistemle işlem kimliği veya hat + kod + zamanla eşler.
+
           new-key
               Rastgele erişim anahtarı yazdırır (Edge:DeviceKey, KioskKey, AdminKey, entegrasyon anahtarları).
 
@@ -124,6 +133,12 @@ public static class Cli
                     return 0;
                 }
 
+                case "shadow replay":
+                    return ShadowCommands.Replay(a.Required("legacy"), a.Required("tickets"), a.All("lane"), a.All("map"),
+                        a.Optional("tz") ?? "Europe/Istanbul", a.All("days"), a.Optional("reentry") ?? "Warn", a.Optional("out"), a.Optional("json"), output);
+                case "shadow compare":
+                    return ShadowCommands.Compare(a.Required("legacy"), a.Required("edge-db"), a.All("map"), a.Optional("tz") ?? "Europe/Istanbul",
+                        a.Int("window-ms", 3000), a.Optional("out"), a.Optional("json"), output);
                 case "new-key":
                     output.WriteLine(Secrets.NewToken());
                     return 0;
@@ -404,7 +419,7 @@ public static class Cli
             }
 
             var two = words.Count >= 2 ? words[0] + " " + words[1] : null;
-            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen" or "device simulate" or "edge wipe" or "qr keygen" or "qr sign")
+            if (two is "ca init" or "ca issue-edge" or "ca issue-server" or "cert show" or "backup verify" or "backup restore" or "backup keygen" or "device simulate" or "edge wipe" or "qr keygen" or "qr sign" or "shadow replay" or "shadow compare")
             {
                 Command = two;
                 _positional.AddRange(words.Skip(2));

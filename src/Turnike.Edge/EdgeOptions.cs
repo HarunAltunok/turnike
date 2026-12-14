@@ -114,6 +114,13 @@ public sealed class LaneOptions
 
     public Devices.SimpleReaderOptions SimpleReader { get; set; } = new();
 
+    /// <summary>
+    /// Gölge hattı (Master 19.1): eski sistem kararı vermeye devam eder, bu hat yalnız aynı okutmanın kopyasını alır.
+    /// Karar hesaplanır ve kaydedilir ama yanıt hiçbir zaman açma değildir, izin ve durum değişmez (kendi iznini geçiş
+    /// saymaz). Komut tanımlı olamaz.
+    /// </summary>
+    public bool Shadow { get; set; }
+
     public Lane ToLane() => new(LaneId, GateGroup, Direction, Sensor);
 }
 

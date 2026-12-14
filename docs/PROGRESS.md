@@ -156,6 +156,10 @@ dayanıklılık **ölçülmedi** (Master 15.1 bunu cihaz üzerinde istiyor).
   bileti internetsiz doğrular; bozuk imza liste aramasına düşmez, çıkış yine açık. Bulut anahtar yönetimi, kod üretimi,
   panel bölümü, `turnike-tool qr keygen/sign`. Bulunan hata: aynı saniyede üretilen anahtar ve kod reddediliyordu
   (anahtar başlangıcı saniye altı, `iat` saniye); karşılaştırma saniyeye indirildi. Ayrıntı: SIGNED-QR.md.
+- **Gölge pilot (Master 19.1, 19.2)**: `turnike-tool shadow replay` (geriye dönük tekrar, durum eski sistemin kabulleriyle
+  ilerler) ve `shadow compare` (gölge kutusunun kayıtları ile eski sistem; işlem kimliği, yoksa hat + kod özeti +
+  pencere, birden çok aday eşlenmez). Kapsam, uyum ve 19.2 hücreleri; ham QR rapora yazılmaz. Edge'de gölge hattı
+  (`Shadow: true`): karar kaydedilir, açma, izin ve durum yok, komut tanımlanamaz. Ayrıntı: SHADOW-PILOT.md.
 - **Kararsız iki test sağlamlaştırıldı**: SignalR testi geç gelen haberleri beklemeden sayıyordu; saklama testi arka
   plan silme servisiyle yarışıyordu (testlerde otomatik silme kapalı).
 - **Küçük düzeltmeler**: geliştirme ayarlarındaki ilk yönetici parolası kendi parola kuralına takılıp bulutu
