@@ -356,9 +356,9 @@ public sealed record LaneConfig(string LaneId, string GateGroup, Direction Direc
 
 public sealed class EdgeConfig
 {
-    public const string DeviceKey = "dev-key";
-    public const string KioskKey = "kiosk-key";
-    public const string AdminKey = "edge-admin";
+    public const string DeviceKey = "test-device-key-0001";
+    public const string KioskKey = "test-kiosk-key-00001";
+    public const string AdminKey = "test-edge-admin-0001";
 
     public string EdgeId { get; init; } = "edge-1";
 

@@ -11,7 +11,23 @@ using Turnike.Cloud.Security;
 using Turnike.Core;
 using Turnike.Core.Security;
 
-var builder = WebApplication.CreateBuilder(args);
+// Windows hizmeti olarak çalışırken çalışma dizini system32'dir; içerik kökü uygulama dizini olmalı (wwwroot, göreli yollar).
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    // Paketli kurulumda (TURNIKE_CONFIG verilmiş) da içerik kökü uygulama dizinidir; elle başlatılınca da panel ve appsettings bulunur.
+    ContentRootPath = Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService()
+        || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TURNIKE_CONFIG")) ? AppContext.BaseDirectory : null,
+});
+
+// Sahada yapılandırma uygulama dizininde değil /etc/turnike (Linux) veya ProgramData (Windows) altında durur.
+// Ortam değişkenleri ve komut satırı dosyayı ezer (ör. sertifika parolası ortamdan verilir).
+if (Environment.GetEnvironmentVariable("TURNIKE_CONFIG") is { Length: > 0 } configFile)
+{
+    builder.Configuration.AddJsonFile(configFile, optional: false, reloadOnChange: false);
+    builder.Configuration.AddEnvironmentVariables();
+    builder.Configuration.AddCommandLine(args);
+}
 
 builder.Services.AddSystemd();
 builder.Services.AddWindowsService();
@@ -332,7 +348,10 @@ app.MapPost("/api/edge/ingest", (IngestRequest r, HttpContext http, CloudStore s
     return Handle(() => s.IngestAsync(new EdgeIdentity(c.EdgeId!, c.TenantId!, ""), r, ct));
 }).RequireAuthorization(Policies.Edge);
 
-app.MapGet("/health/live", () => Results.Ok(new { live = true })).AllowAnonymous();
+var version = typeof(CloudEntryPoint).Assembly
+    .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+    .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "dev";
+app.MapGet("/health/live", () => Results.Ok(new { live = true, version })).AllowAnonymous();
 
 app.Run();
 

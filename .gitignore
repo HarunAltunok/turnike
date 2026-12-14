@@ -482,3 +482,4 @@ $RECYCLE.BIN/
 *.swp
 src/Turnike.Edge/wwwroot/
 src/Turnike.Edge/data/
+dist/

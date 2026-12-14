@@ -1,0 +1,8 @@
+<Project>
+  <!-- Tek sürüm kaynağı. deploy/publish.sh, -p:Version=... ile geçersiz kılabilir; /health/live bunu döndürür. -->
+  <PropertyGroup>
+    <Version>0.2.0</Version>
+    <Company>EventTech</Company>
+    <Product>Turnike</Product>
+  </PropertyGroup>
+</Project>

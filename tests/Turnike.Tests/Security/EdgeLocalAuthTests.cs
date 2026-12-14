@@ -101,4 +101,14 @@ public sealed class EdgeLocalAuthTests
         var e = Assert.Throws<InvalidOperationException>(() => host.CreateClient());
         Assert.Contains("RequireKeys", e.Message, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("Edge:DeviceKey", "DEGISTIRIN-cihaz-anahtari")]
+    [InlineData("Edge:AdminKey", "short-key")]
+    public void Edge_refuses_placeholder_or_short_keys_from_the_example_config(string key, string value)
+    {
+        using var host = Start(new() { [key] = value });
+        var e = Assert.Throws<InvalidOperationException>(() => host.CreateClient());
+        Assert.Contains("turnike-tool", e.Message, StringComparison.Ordinal);
+    }
 }

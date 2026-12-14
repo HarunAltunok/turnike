@@ -1,0 +1,35 @@
+{
+  "Kestrel": {
+    "Endpoints": {
+      "Local": {
+        "Url": "http://127.0.0.1:5090"
+      },
+      "Https": {
+        "Url": "https://0.0.0.0:443",
+        "Certificate": {
+          "Path": "/etc/turnike/certs/cloud.crt.pem",
+          "KeyPath": "/etc/turnike/certs/cloud.key.pem"
+        }
+      }
+    }
+  },
+  "ConnectionStrings": {
+    "Cloud": "Host=localhost;Database=turnike;Username=turnike_app;Password=ORTAM_DEGISKENINDEN",
+    "CloudMaintenance": "Host=localhost;Database=turnike;Username=turnike_owner;Password=ORTAM_DEGISKENINDEN"
+  },
+  "Cloud": {
+    "AdminKey": "",
+    "AllowEdgeApiKeys": false,
+    "Database": {
+      "AppRole": "turnike_app",
+      "RequireLeastPrivilege": true
+    },
+    "Mtls": {
+      "CaCertificatePath": "/etc/turnike/certs/device-ca.crt.pem"
+    },
+    "Bootstrap": {
+      "AdminUsername": "",
+      "AdminPassword": ""
+    }
+  }
+}
