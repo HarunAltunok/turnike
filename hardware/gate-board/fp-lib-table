@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "turnike_gate")(type "KiCad")(uri "${KIPRJMOD}/lib/turnike_gate.pretty")(options "")(descr "Turnike kapı kartı yerel footprint'ler"))
+)

@@ -22,33 +22,33 @@ FPDIR = os.environ.get("KICAD9_FOOTPRINT_DIR", "/usr/share/kicad/footprints")
 W, H = 130.0, 85.0
 OX, OY = 100.0, 100.0  # kart sol üst köşesinin KiCad koordinatı
 HOLES = [(3.5, 3.5), (W - 3.5, 3.5), (3.5, H - 3.5), (W - 3.5, H - 3.5)]
-ANTENNA_KEEPOUT = (124.2, 33.0, W, 57.0)  # x0, y0, x1, y1 (kart koordinatı)
+ANTENNA_KEEPOUT = (122.6, 22.0, W, 54.0)  # x0, y0, x1, y1 (kart koordinatı)
 
 # Büyük / konumu önemli parçalar: (x, y, açı) kart koordinatında
 FIXED = {
     # alt kenar: klemensler (kablo girişi dışa bakar)
     "J1": (10, 79.4, 0), "J5": (38, 79.4, 0), "J6": (59, 79.4, 0), "J7": (79, 79.5, 0), "J8": (96, 79.5, 0),
-    # üst kenar: okuyucu klemensleri, RJ45, USB-C
-    "J9": (28, 5.5, 180), "J10": (54, 5.5, 180), "J11": (74, 16.3, 180), "J2": (91, 3.8, 180),
-    # sağ kenar: ESP32 modülü, anten kart kenarında
-    "U4": (117.25, 45, -90),
-    # güç katı
+    # üst kenar: okuyucu klemensleri ve modem başlığı
+    "J9": (28, 5.5, 180), "J10": (54, 5.5, 180), "J12": (97, 4.5, 90),
+    # sağ: DevKit soketi; pin 1 (anten) ucu kart kenarında, USB ucu kartın ortasına bakar
+    "U4": (121.5, 25, -90),
+    # 5 V güç katı
     "C1": (31, 64, 90), "U1": (20, 60, -90), "D3": (19, 46, 180), "L1": (20, 35, 0), "C3": (20, 22, 180),
-    # röleler klemenslerinin üstünde
-    "K1": (46, 47.5, -90), "K2": (67, 47.5, -90),
-    "U3": (38, 33, 0), "U7": (50, 22.5, 0), "U8": (82, 33, 0),
-    "U5": (84, 66, 0), "U6": (101, 66, 0),
-    "J3": (106.5, 73.5, 90), "J4": (115, 68.5, 90),
-    "SW1": (107, 23, 0), "SW2": (116, 23, 0),
+    # modem (ağ geçidi) güç katı
+    "U9": (80, 14, 0), "D21": (89.5, 21, 0), "L2": (99, 16, 0), "C37": (112, 16.5, 90), "C38": (121.5, 16.5, 90),
+    # röleler klemenslerinin üstünde (DevKit USB kablosunun geçtiği bandın altında)
+    "K1": (46, 54, -90), "K2": (67, 54, -90),
+    "U7": (50, 22.5, 0), "U5": (84, 67, 0), "U6": (101, 67, 0),
+    "J3": (106.5, 73.5, 90),
     "H1": HOLES[0] + (0,), "H2": HOLES[1] + (0,), "H3": HOLES[2] + (0,), "H4": HOLES[3] + (0,),
 }
 # Bu bloklardaki küçük parçalar için arama sınırı (x0, y0, x1, y1)
 REGION = {
-    "power": (1, 10, 33, 74), "mcu": (88, 10, 129, 76), "relay": (31, 38, 76, 73),
-    "sensor": (74, 55, 112, 74), "reader": (4, 9, 62, 40), "eth": (62, 18, 101, 52), "mech": (0, 0, W, H),
+    "power": (1, 10, 34, 74), "mcu": (58, 20, 129, 72), "relay": (31, 43, 78, 73),
+    "sensor": (74, 58, 112, 74), "reader": (4, 9, 64, 44), "modem": (62, 7, 129, 22.5), "mech": (0, 0, W, H),
 }
-REGION_REF = {r: (80, 7, 104, 24) for r in ("R1", "R2", "U2", "D4")}
-BLOCK_IC = {"power": ["U3", "U1"], "mcu": ["U4"], "reader": ["U7"], "eth": ["U8"], "sensor": [],
+REGION_REF = {}
+BLOCK_IC = {"power": ["U1"], "mcu": ["U4"], "reader": ["U7"], "modem": ["U9"], "sensor": [],
             "C3": ["L1"], "C4": ["L1"], "C2": ["U1"]}
 POWER_NETS = {"GND", "+3V3", "+5V", "+3V3A", "VIN", "CHASSIS"}
 
@@ -65,12 +65,6 @@ def bbox_local(fp):
     """Courtyard sınır kutusu (kart koordinatı)."""
     cy = fp.GetCourtyard(pcbnew.F_CrtYd)
     bb = cy.BBox() if cy.OutlineCount() else fp.GetBoundingBox(False)
-    if fp.GetReference() == "U4":  # anten yasak alanı kart dışında; yalnız gövdeyi say
-        bb = fp.GetBoundingBox(False, False)
-        pos = fp.GetPosition()
-        x = pcbnew.ToMM(pos.x) - OX
-        y = pcbnew.ToMM(pos.y) - OY
-        return (x - 14.0, y - 9.5, W, y + 9.5)
     return (pcbnew.ToMM(bb.GetLeft()) - OX, pcbnew.ToMM(bb.GetTop()) - OY,
             pcbnew.ToMM(bb.GetRight()) - OX, pcbnew.ToMM(bb.GetBottom()) - OY)
 
@@ -109,7 +103,10 @@ def place(pcb_path, dsn_path, netlist):
     fps = {}
     for p in design.PARTS:
         lib, name = p["fp"].split(":")
-        fp = pcbnew.FootprintLoad(os.path.join(FPDIR, lib + ".pretty"), name)
+        libdir = os.path.join(HERE, "..", "lib") if lib == "turnike_gate" else FPDIR
+        fp = pcbnew.FootprintLoad(os.path.join(libdir, lib + ".pretty"), name)
+        if p.get("dnp"):
+            fp.SetDNP(True)
         fp.SetReference(p["ref"])
         fp.SetValue(p["value"])
         fp.SetFPIDAsString(p["fp"])
@@ -341,7 +338,11 @@ def finish(pcb_path, ses_path):
         for i, n in enumerate(["V+", "GND", "RX", "TX", "D0", "D1"]):
             add_text(board, n, x - i * 3.5, y + 5.0, size=0.9)
         add_text(board, t, x - 8.75, y + 6.6, size=1.0, bold=True)
-    add_text(board, "TURNIKE GATE-BOARD rev A", 60, 44.5, size=1.5, bold=True, layer=pcbnew.B_SilkS)
+    x, y, _ = FIXED["J12"]
+    for i, n in enumerate(["VIN", "5V", "4V", "4V", "GND", "GND", "RX", "TX", "KEY", "ST"]):
+        add_text(board, n, x + i * 2.54, y + 2.8, size=0.8, angle=90)
+    add_text(board, "GSM MODEM (AG GECIDI)", x + 11.4, y + 6.4, size=0.9, bold=True)
+    add_text(board, "TURNIKE GATE-BOARD rev B", 60, 44.5, size=1.5, bold=True, layer=pcbnew.B_SilkS)
     add_text(board, "ESP32-S3 / 2 hat / 12-24V DC", 60, 47, size=1.0, layer=pcbnew.B_SilkS)
     add_text(board, "DUSUK GERILIM: rolelere sebeke (220V) BAGLAMAYIN", 60, 49.5, size=1.0, layer=pcbnew.B_SilkS)
 
