@@ -89,7 +89,7 @@ def main(out):
 
     items = []
     # ----- layout: blocks in two columns, each block packs parts in rows
-    order = [("power", 0), ("mcu", 0), ("relay", 1), ("sensor", 1), ("reader", 0), ("eth", 1), ("mech", 1)]
+    order = [("power", 0), ("mcu", 0), ("relay", 1), ("sensor", 1), ("reader", 0), ("modem", 1), ("mech", 1)]
     col_w = [410, 370]
     col_x = [20.32, 20.32 + col_w[0] + 15]
     col_y = [30.48, 30.48]
@@ -196,8 +196,8 @@ def main(out):
     doc = [Sym("kicad_sch"), [Sym("version"), 20250114], [Sym("generator"), "eeschema"], [Sym("generator_version"), "9.0"],
            [Sym("uuid"), ROOT], paper,
            [Sym("title_block"), [Sym("title"), "Turnike kapı kartı (gate-board)"], [Sym("date"), "2026-12-14"],
-            [Sym("rev"), "A"], [Sym("company"), "Turnike"],
-            [Sym("comment"), 1, "ESP32-S3 + 2 röle + 2 okuyucu portu + 2 sensör girişi + isteğe bağlı Ethernet"],
+            [Sym("rev"), "B"], [Sym("company"), "Turnike"],
+            [Sym("comment"), 1, "Takılabilir ESP32-S3-DevKitC-1 + 2 röle + 2 okuyucu portu + 2 sensör girişi + isteğe bağlı GSM ağ geçidi"],
             [Sym("comment"), 2, "scripts/design.py'den üretilir: elle değiştirmeden önce README'yi okuyun"]],
            lib_symbols] + items + [
         [Sym("sheet_instances"), [Sym("path"), "/", [Sym("page"), "1"]]]]

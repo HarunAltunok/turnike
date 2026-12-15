@@ -1,64 +1,57 @@
-Adet,Referanslar,Değer,Footprint,LCSC,Üretici parça no,Montaj,Blok,Not
-1,C1,100uF 50V,CP_Elec_8x10.5,,,SMD,power,
-1,C2,1uF 50V,C_1206_3216Metric,,,SMD,power,
-1,C3,220uF 16V,CP_Elec_8x10.5,,,SMD,power,Düşük ESR
-2,C4 C5,22uF 16V,C_1206_3216Metric,,,SMD,power,
-2,C6 C8,22uF 10V,C_1206_3216Metric,,,SMD,power,
-17,C7 C9 C13 C14 C15 C16 C17 C19 C20 C21 C22 C23 C24 C26 C27 C28 C33,100nF,C_0603_1608Metric,,,SMD,power,
-3,C10 C18 C25,1uF,C_0603_1608Metric,,,SMD,mcu,
-2,C11 C12,1nF,C_0603_1608Metric,,,SMD,sensor,
-1,C29,4.7uF,C_0603_1608Metric,,,SMD,eth,
-2,C30 C31,18pF,C_0603_1608Metric,,,SMD,eth,
-1,C32,22nF,C_0603_1608Metric,,,SMD,eth,
-2,C34 C35,6.8nF,C_0603_1608Metric,,,SMD,eth,
-1,C36,1nF 2kV,C_1206_3216Metric,,,SMD,eth,
-2,D1 D3,SS34,D_SMA,C8678,,SMD,power,Ters kutup koruması (seri Schottky)
-1,D2,SMBJ28CA,D_SMB,,,SMD,power,"Giriş darbe koruması, 24 V sistemlere uygun"
-1,D4,SS14,D_SMA,C2480,,SMD,power,USB'den 5 V raya; geri beslemeyi engeller
-1,D5,YESIL PWR,LED_0603_1608Metric,,,SMD,power,
-1,D6,YESIL DURUM,LED_0603_1608Metric,,,SMD,mcu,
-1,D7,KIRMIZI HATA,LED_0603_1608Metric,,,SMD,mcu,
-4,D8 D10 D12 D13,1N4148W,D_SOD-123,C81598,,SMD,relay,Flyback / Ters gerilim koruması
-1,D9,MAVI ROLE1,LED_0603_1608Metric,,,SMD,relay,
-1,D11,MAVI ROLE2,LED_0603_1608Metric,,,SMD,relay,
-6,D14 D15 D16 D17 D18 D19,BAT54S,SOT-23,,,SMD,reader,"5 V TTL'i 3,3 V'a kırpar"
-1,F1,PTC 1.5A 30V,Fuse_1812_4532Metric,,1812L150/33MR veya eşdeğeri,SMD,power,
-2,F2 F3,PTC 0.5A,Fuse_1206_3216Metric,,,SMD,reader,Okuyucu besleme kısa devre koruması
-1,FB1,600R@100MHz,L_0603_1608Metric,,,SMD,eth,
-1,J1,GUC 12-24V,"TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal",,,THT (elle),power,"Vida klemens 5,08 mm"
-1,J2,USB-C,USB_C_Receptacle_HRO_TYPE-C-31-M-12,C165948,HRO TYPE-C-31-M-12,SMD,power,Programlama + masa üstü besleme
-1,J3,GENISLEME,PinHeader_1x08_P2.54mm_Vertical,,,THT (elle),mcu,"Yedek GPIO (RS-485, I2C, buzzer vb. için)"
-1,J4,DEBUG UART0,PinHeader_1x03_P2.54mm_Vertical,,,THT (elle),mcu,
-1,J5,ROLE1 COM/NO/NC,"TerminalBlock_Phoenix_MKDS-1,5-3-5.08_1x03_P5.08mm_Horizontal",,,THT (elle),relay,
-1,J6,ROLE2 COM/NO/NC,"TerminalBlock_Phoenix_MKDS-1,5-3-5.08_1x03_P5.08mm_Horizontal",,,THT (elle),relay,
-1,J7,SENSOR1,"TerminalBlock_Phoenix_PT-1,5-4-3.5-H_1x04_P3.50mm_Horizontal",,,THT (elle),sensor,"SRC=5 V kaynak (kuru kontak için), IN+, IN-, GND"
-1,J8,SENSOR2,"TerminalBlock_Phoenix_PT-1,5-4-3.5-H_1x04_P3.50mm_Horizontal",,,THT (elle),sensor,"SRC=5 V kaynak (kuru kontak için), IN+, IN-, GND"
-1,J9,OKUYUCU1,"TerminalBlock_Phoenix_PT-1,5-6-3.5-H_1x06_P3.50mm_Horizontal",,,THT (elle),reader,"V+, GND, RX (okuyucunun TX'i), TX (okuyucunun RX'i), D0, D1"
-1,J10,OKUYUCU2,"TerminalBlock_Phoenix_PT-1,5-6-3.5-H_1x06_P3.50mm_Horizontal",,,THT (elle),reader,"V+, GND, RX (okuyucunun TX'i), TX (okuyucunun RX'i), D0, D1"
-1,J11,HR911105A,RJ45_Hanrun_HR911105A_Horizontal,C12074,,THT (elle),eth,
-2,K1 K2,SRD-05VDC-SL-C,Relay_SPDT_SANYOU_SRD_Series_Form_C,C35722,,THT (elle),relay,Bobin 5 V ~72 mA; kontak 10 A (bu kartta yalnız düşük gerilim)
-1,L1,33uH 3A,L_12x12mm_H8mm,,,SMD,power,"Doyma akımı >= 3 A, 12x12 mm"
-2,Q1 Q2,AO3400A,SOT-23,C20917,,SMD,relay,
-2,R1 R2,5.1k,R_0603_1608Metric,,,SMD,power,
-11,R3 R6 R7 R10 R13 R50 R53 R55 R56 R59 R61,1k,R_0603_1608Metric,,,SMD,power,
-6,R4 R5 R9 R12 R16 R19,10k,R_0603_1608Metric,,,SMD,mcu,Açılışta röle kapalı kalsın
-4,R8 R11 R51 R57,100,R_0603_1608Metric,,,SMD,relay,
-2,R14 R17,220,R_1206_3216Metric,,,SMD,sensor,Kısa devrede akım sınırı
-2,R15 R18,4.7k,R_1206_3216Metric,,,SMD,sensor,"24 V'ta ~4,9 mA, 0,11 W"
-1,R30,12.4k 1%,R_0603_1608Metric,,,SMD,eth,
-2,R31 R46,1M,R_0603_1608Metric,,,SMD,eth,
-4,R35 R36 R37 R38,3.3,R_0603_1608Metric,,,SMD,eth,
-4,R39 R40 R41 R42,49.9 1%,R_0603_1608Metric,,,SMD,eth,
-1,R43,10,R_0603_1608Metric,,,SMD,eth,
-2,R44 R45,330,R_0603_1608Metric,,,SMD,eth,
-7,R32 R33 R34 R52 R54 R58 R60,4.7k,R_0603_1608Metric,,,SMD,reader,Wiegand çekme direnci
-1,SW1,RESET,SW_Push_1P1T_XKB_TS-1187A,C318884,,SMD,mcu,
-1,SW2,BOOT,SW_Push_1P1T_XKB_TS-1187A,C318884,,SMD,mcu,
-1,U1,LM2596S-5.0,TO-263-5_TabPin3,C29781,,SMD,power,"5 V / 3 A buck; 4,5-40 V giriş"
-1,U2,USBLC6-2SC6,SOT-23-6,C7519,,SMD,power,USB ESD koruması
-1,U3,AMS1117-3.3,SOT-223-3_TabPin2,C6186,,SMD,power,
-1,U4,ESP32-S3-WROOM-1-N16R8,ESP32-S3-WROOM-1,C2913202,ESP32-S3-WROOM-1-N16R8,SMD,mcu,"16 MB flash, 8 MB octal PSRAM; IO35-37 PSRAM'a ayrılmış"
-2,U5 U6,PC817C,SMDIP-4_W7.62mm,,,SMD,sensor,CTR sınıfı C (200-400 %) — 5 V girişte de güvenilir
-1,U7,MAX3232,SOIC-16_3.9x9.9mm_P1.27mm,,MAX3232ESE+ / SP3232EEN,SMD,reader,RS-232 okuyucular için; TTL kullanımda da takılı kalabilir
-1,U8,W5500,LQFP-48_7x7mm_P0.5mm,C32843,,SMD,eth,Kablolu ağ istenmezse U8 ve Ethernet bloğu takılmaz (DNP)
-1,Y1,25MHz,Crystal_SMD_3225-4Pin_3.2x2.5mm,C9006,X322525MOB4SI,SMD,eth,
+Adet,Referanslar,Değer,Footprint,LCSC,Üretici parça no,Montaj,Takılır mı,Blok,Not
+1,C1,100uF 50V,CP_Elec_8x10.5,,,SMD,Evet,power,
+1,C2,1uF 50V,C_1206_3216Metric,,,SMD,Evet,power,
+1,C3,220uF 16V,CP_Elec_8x10.5,,,SMD,Evet,power,Düşük ESR
+1,C4,22uF 16V,C_1206_3216Metric,,,SMD,Evet,power,
+1,C8,22uF 10V,C_1206_3216Metric,,,SMD,Evet,mcu,
+6,C9 C13 C14 C15 C16 C17,100nF,C_0603_1608Metric,,,SMD,Evet,mcu,
+1,C10,10uF,C_1206_3216Metric,,,SMD,Evet,mcu,
+2,C11 C12,1nF,C_0603_1608Metric,,,SMD,Evet,sensor,
+2,C37 C38,470uF 10V,CP_Elec_8x10.5,,,SMD,Hayır (ağ geçidi kiti),modem,GSM darbe tamponu (düşük ESR)
+1,C39,22uF 10V,C_1206_3216Metric,,,SMD,Hayır (ağ geçidi kiti),modem,
+1,C40,10uF 50V,C_1206_3216Metric,,,SMD,Hayır (ağ geçidi kiti),modem,
+1,D1,SS54,D_SMC,,,SMD,Evet,power,"Ters kutup koruması (seri Schottky, 5 A)"
+1,D2,SMBJ28CA,D_SMB,,,SMD,Evet,power,"Giriş darbe koruması, 24 V sistemlere uygun"
+1,D3,SS34,D_SMA,C8678,,SMD,Evet,power,
+1,D4,SS14,D_SMA,C2480,,SMD,Evet,mcu,DevKit'i besler; DevKit USB'ye takılıyken kart 5 V rayına geri besleme olmaz
+1,D5,YESIL PWR,LED_0603_1608Metric,,,SMD,Evet,power,
+1,D6,YESIL DURUM,LED_0603_1608Metric,,,SMD,Evet,mcu,
+1,D7,KIRMIZI HATA,LED_0603_1608Metric,,,SMD,Evet,mcu,
+4,D8 D10 D12 D13,1N4148W,D_SOD-123,C81598,,SMD,Evet,relay,Flyback / Ters gerilim koruması
+1,D9,MAVI ROLE1,LED_0603_1608Metric,,,SMD,Evet,relay,
+1,D11,MAVI ROLE2,LED_0603_1608Metric,,,SMD,Evet,relay,
+6,D14 D15 D16 D17 D18 D19,BAT54S,SOT-23,,,SMD,Evet,reader,"5 V TTL'i 3,3 V'a kırpar"
+1,D20,SS34,D_SMA,C8678,,SMD,Hayır (ağ geçidi kiti),modem,
+2,D21 D22,BAT54S,SOT-23,,,SMD,Hayır (ağ geçidi kiti),modem,"5 V'luk modem kartlarında RX'i 3,3 V'a kırpar"
+1,F1,PTC 2.5A 30V,Fuse_1812_4532Metric,,1812L250/33MR veya eşdeğeri,SMD,Evet,power,"Modem takılı ağ geçidi kartında 24 V'ta ~1,2 A, 12 V'ta ~2 A tepe"
+2,F2 F3,PTC 0.5A,Fuse_1206_3216Metric,,,SMD,Evet,reader,Okuyucu besleme kısa devre koruması
+1,J1,GUC 12-24V,"TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal",,,THT (elle),Evet,power,"Vida klemens 5,08 mm"
+1,J3,GENISLEME,PinHeader_1x08_P2.54mm_Vertical,,,THT (elle),Evet,mcu,"Yedek GPIO (RS-485, I2C, buzzer vb. için)"
+1,J5,ROLE1 COM/NO/NC,"TerminalBlock_Phoenix_MKDS-1,5-3-5.08_1x03_P5.08mm_Horizontal",,,THT (elle),Evet,relay,
+1,J6,ROLE2 COM/NO/NC,"TerminalBlock_Phoenix_MKDS-1,5-3-5.08_1x03_P5.08mm_Horizontal",,,THT (elle),Evet,relay,
+1,J7,SENSOR1,"TerminalBlock_Phoenix_PT-1,5-4-3.5-H_1x04_P3.50mm_Horizontal",,,THT (elle),Evet,sensor,"SRC=5 V kaynak (kuru kontak için), IN+, IN-, GND"
+1,J8,SENSOR2,"TerminalBlock_Phoenix_PT-1,5-4-3.5-H_1x04_P3.50mm_Horizontal",,,THT (elle),Evet,sensor,"SRC=5 V kaynak (kuru kontak için), IN+, IN-, GND"
+1,J9,OKUYUCU1,"TerminalBlock_Phoenix_PT-1,5-6-3.5-H_1x06_P3.50mm_Horizontal",,,THT (elle),Evet,reader,"V+, GND, RX (okuyucunun TX'i), TX (okuyucunun RX'i), D0, D1"
+1,J10,OKUYUCU2,"TerminalBlock_Phoenix_PT-1,5-6-3.5-H_1x06_P3.50mm_Horizontal",,,THT (elle),Evet,reader,"V+, GND, RX (okuyucunun TX'i), TX (okuyucunun RX'i), D0, D1"
+1,J12,GSM MODEM,PinHeader_1x10_P2.54mm_Vertical,,,THT (elle),Hayır (ağ geçidi kiti),modem,"SIM7600/A7670 kartı: VMOD=4,0 V (çıplak modül VBAT) veya VIN/5V (kendi regülatörü olan kart); UART 3,3 V TTL"
+2,K1 K2,SRD-05VDC-SL-C,Relay_SPDT_SANYOU_SRD_Series_Form_C,C35722,,THT (elle),Evet,relay,Bobin 5 V ~72 mA; kontak 10 A (bu kartta yalnız düşük gerilim)
+1,L1,33uH 3A,L_12x12mm_H8mm,,,SMD,Evet,power,"Doyma akımı >= 3 A, 12x12 mm"
+1,L2,33uH 3A,L_12x12mm_H8mm,,,SMD,Hayır (ağ geçidi kiti),modem,
+2,Q1 Q2,AO3400A,SOT-23,C20917,,SMD,Evet,relay,
+1,Q3,AO3400A,SOT-23,C20917,,SMD,Hayır (ağ geçidi kiti),modem,PWRKEY açık-drain sürücü
+11,R3 R6 R7 R10 R13 R50 R53 R55 R56 R59 R61,1k,R_0603_1608Metric,,,SMD,Evet,power,
+4,R8 R11 R51 R57,100,R_0603_1608Metric,,,SMD,Evet,relay,
+4,R9 R12 R16 R19,10k,R_0603_1608Metric,,,SMD,Evet,relay,Açılışta röle kapalı kalsın
+2,R14 R17,220,R_1206_3216Metric,,,SMD,Evet,sensor,Kısa devrede akım sınırı
+2,R15 R18,4.7k,R_1206_3216Metric,,,SMD,Evet,sensor,"24 V'ta ~4,9 mA, 0,11 W"
+4,R52 R54 R58 R60,4.7k,R_0603_1608Metric,,,SMD,Evet,reader,Wiegand çekme direnci
+1,R70,2.26k 1%,R_0603_1608Metric,,,SMD,Hayır (ağ geçidi kiti),modem,"Vout = 1,23 x (1 + 2,26k/1k) = 4,01 V"
+1,R71,1k 1%,R_0603_1608Metric,,,SMD,Hayır (ağ geçidi kiti),modem,
+2,R72 R75,10k,R_0603_1608Metric,,,SMD,Hayır (ağ geçidi kiti),modem,Varsayılan: modem beslemesi açık
+4,R73 R74 R76 R78,1k,R_0603_1608Metric,,,SMD,Hayır (ağ geçidi kiti),modem,GPIO yüksek = modem beslemesini kes (kilitlenen modemi sıfırlamak için)
+1,R77,100,R_0603_1608Metric,,,SMD,Hayır (ağ geçidi kiti),modem,
+1,U1,LM2596S-5.0,TO-263-5_TabPin3,C29781,,SMD,Evet,power,"5 V / 3 A buck; 4,5-40 V giriş"
+1,U4,ESP32-S3-DevKitC-1-N16R8,ESP32-S3-DevKitC-1_Socket,,"ESP32-S3-DevKitC-1-N16R8 + 2 x 1x22 dişi pin soket (2,54 mm)",SMD,Evet,mcu,"Takılabilir geliştirme kartı; soket sağ sırası hem 22,86 hem 25,4 mm aralığa uygun"
+2,U5 U6,PC817C,SMDIP-4_W7.62mm,,,SMD,Evet,sensor,CTR sınıfı C (200-400 %) — 5 V girişte de güvenilir
+1,U7,MAX3232,SOIC-16_3.9x9.9mm_P1.27mm,,MAX3232ESE+ / SP3232EEN,SMD,Evet,reader,RS-232 okuyucular için; TTL kullanımda da takılı kalabilir
+1,U9,LM2596S-ADJ,TO-263-5_TabPin3,,,SMD,Hayır (ağ geçidi kiti),modem,"Modem için ayrı 4,0 V / 3 A buck; 2 A GSM darbelerini 5 V rayından ayırır"

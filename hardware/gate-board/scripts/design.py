@@ -52,13 +52,13 @@ def LED(ref, color, anode, cathode, **kw):
 NC = None  # bağlantısız pin
 
 # --------------------------------------------------------------------------------------------
-block("power", "GÜÇ: 12-24 V giriş, sigorta, ters kutup, TVS, 5 V buck, 3,3 V LDO, USB-C")
+block("power", "GÜÇ: 12-24 V giriş, sigorta, ters kutup, TVS, 5 V / 3 A buck")
 part("J1", "Connector:Screw_Terminal_01x02", "GÜÇ 12-24V", FP_TB508.format(n=2),
      {"1": "VIN_RAW", "2": "GND"}, note="Vida klemens 5,08 mm")
-part("F1", "Device:Polyfuse", "PTC 1.5A 30V", "Fuse:Fuse_1812_4532Metric", {"1": "VIN_RAW", "2": "VIN_F"},
-     mpn="1812L150/33MR veya eşdeğeri")
-part("D1", "Device:D_Schottky", "SS34", FP_SMA, {"2": "VIN_F", "1": "VIN"}, lcsc="C8678",
-     note="Ters kutup koruması (seri Schottky)")
+part("F1", "Device:Polyfuse", "PTC 2.5A 30V", "Fuse:Fuse_1812_4532Metric", {"1": "VIN_RAW", "2": "VIN_F"},
+     mpn="1812L250/33MR veya eşdeğeri", note="Modem takılı ağ geçidi kartında 24 V'ta ~1,2 A, 12 V'ta ~2 A tepe")
+part("D1", "Device:D_Schottky", "SS54", "Diode_SMD:D_SMC", {"2": "VIN_F", "1": "VIN"},
+     note="Ters kutup koruması (seri Schottky, 5 A)")
 part("D2", "Device:D_TVS", "SMBJ28CA", "Diode_SMD:D_SMB", {"1": "VIN", "2": "GND"},
      note="Giriş darbe koruması, 24 V sistemlere uygun")
 part("C1", "Device:C_Polarized", "100uF 50V", "Capacitor_SMD:CP_Elec_8x10.5", {"1": "VIN", "2": "GND"})
@@ -72,57 +72,36 @@ part("L1", "Device:L", "33uH 3A", "Inductor_SMD:L_12x12mm_H8mm", {"1": "SW_5V", 
 part("C3", "Device:C_Polarized", "220uF 16V", "Capacitor_SMD:CP_Elec_8x10.5", {"1": "+5V", "2": "GND"},
      note="Düşük ESR")
 C("C4", "22uF 16V", "+5V", "GND", fp=FP_C1206)
-part("J2", "Connector:USB_C_Receptacle_USB2.0_16P", "USB-C", "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12",
-     {"A1": "GND", "A12": "GND", "B1": "GND", "B12": "GND", "S1": "GND",
-      "A4": "VBUS", "A9": "VBUS", "B4": "VBUS", "B9": "VBUS",
-      "A5": "USB_CC1", "B5": "USB_CC2", "A6": "USB_DP", "B6": "USB_DP", "A7": "USB_DN", "B7": "USB_DN",
-      "A8": NC, "B8": NC}, lcsc="C165948", mpn="HRO TYPE-C-31-M-12", note="Programlama + masa üstü besleme")
-R("R1", "5.1k", "USB_CC1", "GND")
-R("R2", "5.1k", "USB_CC2", "GND")
-part("U2", "Power_Protection:USBLC6-2SC6", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6",
-     {"1": "USB_DP", "6": "USB_DP", "3": "USB_DN", "4": "USB_DN", "5": "VBUS", "2": "GND"}, lcsc="C7519",
-     note="USB ESD koruması")
-part("D4", "Device:D_Schottky", "SS14", FP_SMA, {"2": "VBUS", "1": "+5V"}, lcsc="C2480",
-     note="USB'den 5 V raya; geri beslemeyi engeller")
-part("U3", "Regulator_Linear:AMS1117-3.3", "AMS1117-3.3", "Package_TO_SOT_SMD:SOT-223-3_TabPin2",
-     {"1": "GND", "2": "+3V3", "3": "+5V"}, lcsc="C6186")
-C("C5", "22uF 16V", "+5V", "GND", fp=FP_C1206)
-C("C6", "22uF 10V", "+3V3", "GND", fp=FP_C1206)
-C("C7", "100nF", "+3V3", "GND")
-R("R3", "1k", "+3V3", "LED_PWR_A")
-LED("D5", "YEŞİL PWR", "LED_PWR_A", "GND")
+R("R3", "1k", "+5V", "LED_PWR_A")
+LED("D5", "YESIL PWR", "LED_PWR_A", "GND")
 
 # --------------------------------------------------------------------------------------------
-block("mcu", "MCU: ESP32-S3-WROOM-1-N16R8, reset/boot, durum LED'leri, genişleme ve debug")
-esp = {"1": "GND", "40": "GND", "41": "GND", "2": "+3V3", "3": "EN",
-       "4": "REL1_DRV", "5": "REL2_DRV", "6": "SENS1", "7": "SENS2",
-       "8": "EXP_IO15", "9": "EXP_IO16", "10": "R1_RXD", "11": "R1_TXD", "12": "R2_RXD",
-       "13": "USB_DN", "14": "USB_DP", "15": NC, "16": NC, "17": "R2_TXD",
-       "18": "ETH_CS", "19": "ETH_MOSI", "20": "ETH_SCLK", "21": "ETH_MISO", "22": "ETH_INT", "23": "ETH_RST",
-       "24": "LED_STAT", "25": "LED_ERR", "26": NC, "27": "BOOT", "28": NC, "29": NC, "30": NC,
-       "31": "R2_D0", "32": "R2_D1", "33": "EXP_IO40", "34": "EXP_IO41", "35": "EXP_IO42",
-       "36": "DBG_RX", "37": "DBG_TX", "38": "R1_D1", "39": "R1_D0"}
-part("U4", "RF_Module:ESP32-S3-WROOM-1", "ESP32-S3-WROOM-1-N16R8", "RF_Module:ESP32-S3-WROOM-1", esp,
-     lcsc="C2913202", mpn="ESP32-S3-WROOM-1-N16R8",
-     note="16 MB flash, 8 MB octal PSRAM; IO35-37 PSRAM'a ayrılmış")
+block("mcu", "MCU: takılabilir ESP32-S3-DevKitC-1 (N16R8), durum LED'leri, genişleme")
+dk = {
+    # J1 (sol sıra, pin 1 anten tarafında)
+    "1": "+3V3", "2": "+3V3", "3": NC, "4": "REL1_DRV", "5": "REL2_DRV", "6": "SENS1", "7": "SENS2",
+    "8": "EXP_IO15", "9": "EXP_IO16", "10": "R1_RXD", "11": "R1_TXD", "12": "R2_RXD", "13": NC, "14": NC,
+    "15": "R2_TXD", "16": "MOD_TX_ESP", "17": "MOD_TX_IN", "18": "MOD_KEY", "19": "MOD_STAT_IN",
+    "20": "MOD_PWR_OFF", "21": "DK_5V", "22": "GND",
+    # J3 (sağ sıra; footprint numarası = 45 - J3 pin no)
+    "44": "GND", "43": NC, "42": NC, "41": "R1_D0", "40": "R1_D1", "39": "EXP_IO42", "38": "EXP_IO41",
+    "37": "R2_D1", "36": "R2_D0", "35": NC, "34": NC, "33": NC, "32": NC, "31": NC, "30": NC, "29": NC,
+    "28": "LED_STAT", "27": "LED_ERR", "26": NC, "25": NC, "24": "GND", "23": "GND"}
+part("U4", "turnike_gate:ESP32-S3-DevKitC-1", "ESP32-S3-DevKitC-1-N16R8", "turnike_gate:ESP32-S3-DevKitC-1_Socket",
+     dk, mpn="ESP32-S3-DevKitC-1-N16R8 + 2 x 1x22 dişi pin soket (2,54 mm)",
+     note="Takılabilir geliştirme kartı; soket sağ sırası hem 22,86 hem 25,4 mm aralığa uygun")
+part("D4", "Device:D_Schottky", "SS14", FP_SMA, {"2": "+5V", "1": "DK_5V"}, lcsc="C2480",
+     note="DevKit'i besler; DevKit USB'ye takılıyken kart 5 V rayına geri besleme olmaz")
+C("C10", "10uF", "DK_5V", "GND", fp=FP_C1206)
 C("C8", "22uF 10V", "+3V3", "GND", fp=FP_C1206)
 C("C9", "100nF", "+3V3", "GND")
-R("R4", "10k", "+3V3", "EN")
-C("C10", "1uF", "EN", "GND")
-part("SW1", "Switch:SW_Push", "RESET", "Button_Switch_SMD:SW_Push_1P1T_XKB_TS-1187A", {"1": "EN", "2": "GND"},
-     lcsc="C318884")
-R("R5", "10k", "+3V3", "BOOT")
-part("SW2", "Switch:SW_Push", "BOOT", "Button_Switch_SMD:SW_Push_1P1T_XKB_TS-1187A", {"1": "BOOT", "2": "GND"},
-     lcsc="C318884")
 R("R6", "1k", "LED_STAT", "LED_STAT_A")
-LED("D6", "YEŞİL DURUM", "LED_STAT_A", "GND")
+LED("D6", "YESIL DURUM", "LED_STAT_A", "GND")
 R("R7", "1k", "LED_ERR", "LED_ERR_A")
 LED("D7", "KIRMIZI HATA", "LED_ERR_A", "GND")
 part("J3", "Connector:Conn_01x08_Pin", "GENİŞLEME", "Connector_PinHeader_2.54mm:PinHeader_1x08_P2.54mm_Vertical",
-     {"1": "+3V3", "2": "EXP_IO15", "3": "EXP_IO16", "4": "EXP_IO40", "5": "EXP_IO41", "6": "EXP_IO42",
-      "7": "+5V", "8": "GND"}, note="Yedek GPIO (RS-485, I2C, buzzer vb. için)")
-part("J4", "Connector:Conn_01x03_Pin", "DEBUG UART0", "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical",
-     {"1": "GND", "2": "DBG_TX", "3": "DBG_RX"})
+     {"1": "+3V3", "2": "EXP_IO15", "3": "EXP_IO16", "4": "EXP_IO41", "5": "EXP_IO42",
+      "6": "+5V", "7": "GND", "8": "GND"}, note="Yedek GPIO (RS-485, I2C, buzzer vb. için)")
 
 # --------------------------------------------------------------------------------------------
 block("relay", "RÖLE ÇIKIŞLARI: 2 x kuru kontak (COM/NO/NC), turnikenin 'aç' girişine")
@@ -205,57 +184,36 @@ C("C16", "100nF", "RS_VN", "GND")
 C("C17", "100nF", "+3V3", "GND")
 
 # --------------------------------------------------------------------------------------------
-block("eth", "ETHERNET (isteğe bağlı): W5500 + HR911105A — OpenJBOD rp2040 referansından")
-w = {"1": "W_TXN", "2": "W_TXP", "5": "W_RXN", "6": "W_RXP",
-     "4": "+3V3A", "8": "+3V3A", "11": "+3V3A", "15": "+3V3A", "17": "+3V3A", "21": "+3V3A",
-     "28": "+3V3", "43": "+3V3", "44": "+3V3", "45": "+3V3",
-     "3": "GND", "9": "GND", "14": "GND", "16": "GND", "19": "GND", "48": "GND", "29": "GND", "23": "GND",
-     "10": "W_EXRES", "18": NC, "20": "W_TOCAP", "22": "W_1V2O",
-     "30": "W_XI", "31": "W_XO",
-     "32": "ETH_CS", "33": "ETH_SCLK", "34": "ETH_MISO", "35": "ETH_MOSI", "36": "ETH_INT", "37": "ETH_RST",
-     "24": NC, "25": "W_LINK", "26": NC, "27": "W_ACT",
-     "7": NC, "12": NC, "13": NC, "46": NC, "47": NC, "38": NC, "39": NC, "40": NC, "41": NC, "42": NC}
-part("U8", "Interface_Ethernet:W5500", "W5500", "Package_QFP:LQFP-48_7x7mm_P0.5mm", w, lcsc="C32843",
-     note="Kablolu ağ istenmezse U8 ve Ethernet bloğu takılmaz (DNP)")
-part("J11", "turnike_gate:HR911105A", "HR911105A", "Connector_RJ:RJ45_Hanrun_HR911105A_Horizontal",
-     {"1": "ETH_TXP", "2": "ETH_TXN", "3": "ETH_RDP", "4": "ETH_TCT", "5": "ETH_RCT", "6": "ETH_RDN", "7": NC,
-      "8": "CHASSIS", "SH": "CHASSIS", "9": "+3V3", "10": "ETH_LED_G", "11": "ETH_LED_Y", "12": "+3V3"},
-     lcsc="C12074")
-part("FB1", "Device:FerriteBead_Small", "600R@100MHz", "Inductor_SMD:L_0603_1608Metric", {"1": "+3V3", "2": "+3V3A"})
-C("C18", "1uF", "+3V3A", "GND")
-for i in range(19, 25):
-    C(f"C{i}", "100nF", "+3V3A", "GND")
-C("C25", "1uF", "+3V3", "GND")
-C("C26", "100nF", "+3V3", "GND")
-C("C27", "100nF", "+3V3", "GND")
-C("C28", "100nF", "W_1V2O", "GND")
-C("C29", "4.7uF", "W_TOCAP", "GND")
-R("R30", "12.4k 1%", "W_EXRES", "GND")
-part("Y1", "Device:Crystal_GND24", "25MHz", "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm",
-     {"1": "W_XO", "3": "W_XI", "2": "GND", "4": "GND"}, lcsc="C9006", mpn="X322525MOB4SI")
-C("C30", "18pF", "W_XI", "GND")
-C("C31", "18pF", "W_XO", "GND")
-R("R31", "1M", "W_XI", "W_XO")
-R("R32", "4.7k", "+3V3", "ETH_CS")
-R("R33", "4.7k", "+3V3", "ETH_INT")
-R("R34", "4.7k", "+3V3", "ETH_RST")
-R("R35", "3.3", "W_TXN", "ETH_TXN")
-R("R36", "3.3", "W_TXP", "ETH_TXP")
-R("R37", "3.3", "W_RXN", "ETH_RXN")
-R("R38", "3.3", "W_RXP", "ETH_RXP")
-R("R39", "49.9 1%", "+3V3A", "ETH_TXN")
-R("R40", "49.9 1%", "+3V3A", "ETH_TXP")
-R("R41", "49.9 1%", "ETH_RXP", "ETH_RCT")
-R("R42", "49.9 1%", "ETH_RXN", "ETH_RCT")
-R("R43", "10", "+3V3A", "ETH_TCT")
-C("C32", "22nF", "ETH_TCT", "GND")
-C("C33", "100nF", "ETH_RCT", "GND")
-C("C34", "6.8nF", "ETH_RXP", "ETH_RDP")
-C("C35", "6.8nF", "ETH_RXN", "ETH_RDN")
-R("R44", "330", "ETH_LED_G", "W_LINK")
-R("R45", "330", "ETH_LED_Y", "W_ACT")
-C("C36", "1nF 2kV", "CHASSIS", "GND", fp=FP_C1206)
-R("R46", "1M", "CHASSIS", "GND")
+block("modem", "GSM/4G AĞ GEÇİDİ (isteğe bağlı, varsayılan takılmaz): modem başlığı, 4 V / 3 A buck, PWRKEY")
+GW = dict(dnp=True)
+part("J12", "Connector:Conn_01x10_Pin", "GSM MODEM", "Connector_PinHeader_2.54mm:PinHeader_1x10_P2.54mm_Vertical",
+     {"1": "VIN", "2": "+5V", "3": "VMOD", "4": "VMOD", "5": "GND", "6": "GND",
+      "7": "MOD_RXD", "8": "MOD_TXD", "9": "MOD_PWRKEY", "10": "MOD_STATUS"},
+     note="SIM7600/A7670 kartı: VMOD=4,0 V (çıplak modül VBAT) veya VIN/5V (kendi regülatörü olan kart); UART 3,3 V TTL", **GW)
+part("U9", "Regulator_Switching:LM2596S-ADJ", "LM2596S-ADJ", "Package_TO_SOT_SMD:TO-263-5_TabPin3",
+     {"1": "VIN", "2": "SW_MOD", "3": "GND", "4": "MOD_FB", "5": "MOD_OFF"},
+     note="Modem için ayrı 4,0 V / 3 A buck; 2 A GSM darbelerini 5 V rayından ayırır", **GW)
+part("D20", "Device:D_Schottky", "SS34", FP_SMA, {"1": "SW_MOD", "2": "GND"}, lcsc="C8678", **GW)
+part("L2", "Device:L", "33uH 3A", "Inductor_SMD:L_12x12mm_H8mm", {"1": "SW_MOD", "2": "VMOD"}, **GW)
+part("C37", "Device:C_Polarized", "470uF 10V", "Capacitor_SMD:CP_Elec_8x10.5", {"1": "VMOD", "2": "GND"},
+     note="GSM darbe tamponu (düşük ESR)", **GW)
+part("C38", "Device:C_Polarized", "470uF 10V", "Capacitor_SMD:CP_Elec_8x10.5", {"1": "VMOD", "2": "GND"}, **GW)
+C("C39", "22uF 10V", "VMOD", "GND", fp=FP_C1206, **GW)
+C("C40", "10uF 50V", "VIN", "GND", fp=FP_C1206, **GW)
+R("R70", "2.26k 1%", "VMOD", "MOD_FB", note="Vout = 1,23 x (1 + 2,26k/1k) = 4,01 V", **GW)
+R("R71", "1k 1%", "MOD_FB", "GND", **GW)
+R("R72", "10k", "MOD_OFF", "GND", note="Varsayılan: modem beslemesi açık", **GW)
+R("R73", "1k", "MOD_PWR_OFF", "MOD_OFF", note="GPIO yüksek = modem beslemesini kes (kilitlenen modemi sıfırlamak için)", **GW)
+part("Q3", "Transistor_FET:AO3400A", "AO3400A", FP_SOT23,
+     {"1": "MOD_KEY_G", "2": "GND", "3": "MOD_PWRKEY"}, lcsc="C20917", note="PWRKEY açık-drain sürücü", **GW)
+R("R74", "1k", "MOD_KEY", "MOD_KEY_G", **GW)
+R("R75", "10k", "MOD_KEY_G", "GND", **GW)
+R("R77", "100", "MOD_TX_ESP", "MOD_RXD", **GW)
+R("R78", "1k", "MOD_TXD", "MOD_TX_IN", **GW)
+part("D21", "Diode:BAT54S", "BAT54S", FP_SOT23, {"1": "GND", "2": "+3V3", "3": "MOD_TX_IN"},
+     note="5 V'luk modem kartlarında RX'i 3,3 V'a kırpar", **GW)
+R("R76", "1k", "MOD_STATUS", "MOD_STAT_IN", **GW)
+part("D22", "Diode:BAT54S", "BAT54S", FP_SOT23, {"1": "GND", "2": "+3V3", "3": "MOD_STAT_IN"}, **GW)
 
 # --------------------------------------------------------------------------------------------
 block("mech", "MEKANİK: M3 montaj delikleri")
